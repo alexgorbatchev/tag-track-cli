@@ -4,11 +4,17 @@ description: Use when identifying, inspecting or updating audio tags and cover a
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-14 10:03
-  last_modified: 2026-11-22 14:18
+  last_modified: 2026-11-29 01:00
   status: current
 ---
 
 Use `AGENT=1 tag-track` for compact output. Read [commands](references/commands.md) for all commands, options and input rules, [help queries](references/help.md) for generated help paths, and [operations](references/operations.md) for output, caches, progress, cancellation and update policy.
+
+## Skill installation and shell completion
+
+- `tag-track skill install <dir>` downloads the configured skill and its companion files using Git. It creates missing parent directories, rejects an existing `<dir>/tag-track`, and prints `installed: <path>` on success.
+- `tag-track completion <shell>` writes the script to stdout in either output mode. Shells are `bash`, `elvish`, `fish`, `powershell`, and `zsh`.
+- `tag-track help skill install` and `tag-track help completion` display the corresponding command help.
 
 ## Workflows
 

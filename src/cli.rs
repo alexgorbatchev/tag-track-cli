@@ -54,7 +54,10 @@ pub async fn execute(matches: &ArgMatches, mode: Mode, token: &CancellationToken
         writeln!(stdout, "{}", env!("CARGO_PKG_VERSION"))?;
         return Ok(());
     }
-    if cli_command_kit::write_skill(&command(mode)?, matches, &help_options(), &mut stdout)? {
+    let root = command(mode)?;
+    if cli_command_kit::write_completion(&root, matches, &mut stdout)?
+        || cli_command_kit::write_skill(&root, matches, &help_options(), &mut stdout)?
+    {
         return Ok(());
     }
     if matches.subcommand_name() == Some("self") {
