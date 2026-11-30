@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-14 10:03
-last_modified: 2026-10-14 10:03
+last_modified: 2026-11-30 12:10
 status: current
 ---
 
@@ -18,7 +18,7 @@ Use `--help`, `-h` on any command or supply an optional command path to its gene
 - `tag-track help dependencies install`
 - `tag-track help dependencies update`
 - `tag-track help self`
-- `tag-track help self update`
+- `tag-track help self upgrade`
 - `tag-track help skill`
 - `tag-track help help`
 - `tag-track track help update`
@@ -30,7 +30,7 @@ Use `--help`, `-h` on any command or supply an optional command path to its gene
 - `tag-track dependencies help install`
 - `tag-track dependencies help update`
 - `tag-track dependencies help help`
-- `tag-track self help update`
+- `tag-track self help upgrade`
 - `tag-track self help help`
 
 Additional words form the native help command's variadic `COMMAND` path. An unknown path returns an argument error.

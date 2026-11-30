@@ -1,9 +1,11 @@
 pub mod cli;
+pub mod identify;
 pub mod input;
 pub mod progress;
+pub mod tags;
 pub mod workflow;
 pub use audio_metadata::CancellationToken;
-pub use workflow::{Options, Outcome, Workflow};
+pub use workflow::{Action, Options, Outcome, Workflow};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

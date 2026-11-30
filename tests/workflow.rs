@@ -1,3 +1,4 @@
+#![cfg(unix)]
 use audio_metadata::{
     cache::Cache,
     metadata::{Endpoints, Metadata, Resolver},
@@ -8,7 +9,7 @@ use std::{
     time::Duration,
 };
 use tag_track_cli::{
-    CancellationToken, Options, Workflow,
+    Action, CancellationToken, Options, Workflow,
     input::{files_from_lines, search_name},
 };
 
@@ -199,7 +200,7 @@ async fn artwork_preserves_tags_and_embeds_square_image_with_native_filename() {
         .process(
             &native,
             &Options {
-                artwork_only: true,
+                action: Action::Artwork,
                 artwork: Some(image.to_str().unwrap().into()),
                 out_dir: Some(tmp.path().join("out")),
                 ..Default::default()
@@ -271,10 +272,9 @@ async fn in_place_commit_renames_and_collision_retains_both_files() {
     let info = audio_metadata::inspect::inspect(&tools(), &destination, &token)
         .await
         .unwrap();
-    assert!(
-        info.comment
-            .contains("Source: https://example.com/track | Metadata: Fixture cache | Tagged:")
-    );
+    assert!(info.comment.contains(
+        "Source: https://example.com/track | Metadata: Fixture cache [cached] | Tagged:"
+    ));
 }
 
 #[tokio::test]
@@ -307,7 +307,7 @@ async fn artwork_download_is_real_local_http_and_errors_leave_source_unchanged()
         .unwrap(),
     };
     let opts = Options {
-        artwork_only: true,
+        action: Action::Artwork,
         artwork: Some(format!("http://{address}/cover")),
         out_dir: Some(tmp.path().join("tagged")),
         ..Default::default()
@@ -361,7 +361,7 @@ async fn artwork_download_is_real_local_http_and_errors_leave_source_unchanged()
         .await
         .unwrap_err()
         .to_string()
-        .contains("not an audio file")
+        .contains("file not found or is directory")
     );
 }
 
@@ -372,7 +372,10 @@ async fn progress_is_owned_ordered_ndjson_and_dry_run_skips_missing_artwork() {
     let source = audio(tmp.path(), "Artist - Song.flac");
     let flow = workflow(&source, Cache::new(tmp.path().join("cache"), true));
     let (read, write) = tokio::io::duplex(16384);
-    let reporter = cli_event_stream::Reporter::writer(write);
+    let reporter = tag_track_cli::progress::EnvelopeReporter::new(
+        cli_event_stream::Reporter::writer(write),
+        "job",
+    );
     let result = flow
         .process(
             &source,
@@ -405,6 +408,16 @@ async fn progress_is_owned_ordered_ndjson_and_dry_run_skips_missing_artwork() {
     );
     assert_eq!(events[2]["result"]["status"], "dry_run");
     assert_eq!(events[2]["result"]["path"], result.path.to_str().unwrap());
+    for (index, event) in events.iter().enumerate() {
+        assert_eq!(event["job_id"], "job");
+        assert_eq!(event["sequence"], index + 1);
+    }
+    assert_eq!(
+        events[0]["message"],
+        "identifying track metadata for Artist - Song.flac"
+    );
+    assert_eq!(events[2]["message"], "metadata preview complete");
+    assert_eq!(events[2]["percent"], 100.0 * 2.0 / 3.0);
     assert_eq!(events[2]["step"], 2);
     assert_eq!(events[2]["total_steps"], 3);
     assert_eq!(events[1]["metadata"]["release_date"], "2020-04-03");
@@ -469,7 +482,7 @@ async fn metadata_overrides_survive_tags_and_artwork_failures_are_atomic() {
         .set_len(20 * 1024 * 1024 + 1)
         .unwrap();
     let opts = Options {
-        artwork_only: true,
+        action: Action::Artwork,
         artwork: Some(huge.to_str().unwrap().into()),
         out_dir: Some(tmp.path().join("bad")),
         ..Default::default()

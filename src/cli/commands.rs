@@ -1,14 +1,33 @@
 use crate::{Error, Result};
 use clap::{Arg, ArgAction, Command};
-use cli_command_kit::{HelpOptions, Mode};
-use cli_event_stream::Target;
+use cli_command_kit::{HelpOptions, Mode, Spec, TechInfo};
 use std::path::PathBuf;
+
 pub fn help_options() -> HelpOptions {
+    let spec = |name: &str, description: &str| Spec {
+        name: name.into(),
+        description: description.into(),
+    };
     HelpOptions {
         skill: Some(
             cli_command_kit::SkillSource::new("alexgorbatchev/tag-track-cli", "main")
                 .expect("the fixed skill source names a GitHub repository"),
         ),
+        catalog: [(
+            "tag-track".into(),
+            TechInfo {
+                env: vec![
+                    spec("AGENT", "1, true, yes select compact output"),
+                    spec(
+                        "TAG_TRACK_PROGRESS_TARGET",
+                        "Progress destination when flags are omitted",
+                    ),
+                    spec("XDG_CACHE_HOME", "Cache root directory"),
+                ],
+                ..Default::default()
+            },
+        )]
+        .into(),
         ..Default::default()
     }
 }
@@ -18,69 +37,94 @@ fn flag(name: &'static str, help: &'static str) -> Arg {
         .help(help)
         .action(ArgAction::SetTrue)
 }
+/// A value that may be empty or start with a hyphen, such as a track title.
+fn value(name: &'static str, placeholder: &'static str, help: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .value_name(placeholder)
+        .allow_hyphen_values(true)
+        .help(help)
+}
 fn files() -> Arg {
     Arg::new("files")
         .value_name("FILE")
         .num_args(0..)
         .value_parser(clap::value_parser!(PathBuf))
+        .help("Audio paths, or - to read newline-delimited paths from stdin")
 }
-fn update_options(command: Command) -> Command {
-    let mut command = command
-        .arg(files())
+fn destination(command: Command) -> Command {
+    command
         .arg(
-            Arg::new("out-dir")
-                .long("out-dir")
-                .short('o')
-                .value_name("DIRECTORY")
-                .value_parser(clap::value_parser!(PathBuf))
-                .help("Save tagged copies here; default: each source directory"),
+            value(
+                "out-dir",
+                "DIRECTORY",
+                "Save tagged copies here; default: each source directory",
+            )
+            .short('o')
+            .value_parser(clap::builder::ValueParser::path_buf()),
         )
         .arg(
             flag(
                 "in-place",
-                "Replace the source after the tagged output is committed",
+                "Update files in their own directory and remove a renamed source",
             )
             .short('i'),
         )
+}
+fn update_options(command: Command) -> Command {
+    destination(command.arg(files()))
         .arg(flag(
             "refresh",
-            "Bypass caches and identify the audio again",
+            "Fetch fresh metadata and artwork and update cached results",
         ))
-        .arg(flag("no-cache", "Bypass metadata and artwork caches"))
+        .arg(flag(
+            "no-cache",
+            "Disable cached metadata and artwork, including for --refresh",
+        ))
+        .arg(flag(
+            "no-lookup",
+            "Skip online identification: write only the tags given as flags and keep every other tag, the artwork, the comment and the file name",
+        ))
         .arg(flag(
             "dry-run",
             "Preview metadata without modifying audio files",
-        ));
-    for (name, help) in [
-        ("artist", "Override artist"),
-        ("title", "Override track title"),
-        ("album", "Override album"),
-        ("date", "Override release date: YYYY or YYYY-MM-DD"),
-        ("genre", "Override genre"),
-        ("comment", "Override provenance comment"),
-        ("source-url", "Record this source in provenance"),
-        ("artwork", "Embed artwork from an image path or HTTP(S) URL"),
-    ] {
-        let mut arg = Arg::new(name).long(name).value_name("VALUE").help(help);
-        if name == "date" {
-            arg = arg.value_parser(parse_date);
-        }
-        command = command.arg(arg);
-    }
-    command
-        .arg(
-            Arg::new("progress-target")
-                .long("progress-target")
-                .value_name("URI")
-                .value_parser(parse_target)
-                .help("Stream NDJSON to stdout, stderr, fd://, unix://, or tcp://"),
+        ))
+        .args(
+            [
+                ("artist", "Override artist"),
+                ("title", "Override track title"),
+                ("album", "Override album"),
+                (
+                    "date",
+                    "Override release date: YYYY, YYYY-MM or YYYY-MM-DD",
+                ),
+                ("genre", "Override genre"),
+                (
+                    "comment",
+                    "Set the user comment; empty clears it, omitted preserves it",
+                ),
+                ("source-url", "Record this source in provenance"),
+            ]
+            .map(|(name, help)| value(name, "VALUE", help)),
         )
         .arg(
-            Arg::new("progress-socket")
-                .long("progress-socket")
-                .value_name("PATH")
-                .help("Stream NDJSON to a Unix socket"),
+            value(
+                "artwork",
+                "IMAGE",
+                "Embed artwork from an image path or HTTP(S) URL",
+            )
+            .alias("cover"),
         )
+        .arg(value(
+            "progress-target",
+            "URI",
+            "Stream NDJSON to stdout, stderr, fd://, unix://, or tcp://",
+        ))
+        .arg(value(
+            "progress-socket",
+            "PATH",
+            "Stream NDJSON to a Unix socket or other progress target",
+        ))
 }
 pub fn command(mode: Mode) -> Result<Command> {
     let root = update_options(
@@ -88,16 +132,24 @@ pub fn command(mode: Mode) -> Result<Command> {
     )
     .disable_version_flag(true)
     .arg(flag("version", "Print the raw version").global(true))
+    .arg(flag("json", "Output structured results as JSON").global(true))
     .arg(
         flag("verbose", "Show detailed progress")
             .short('v')
             .global(true),
     )
+    .arg(
+        value(
+            "job-id",
+            "ID",
+            "Job ID included in progress events; generated when omitted",
+        )
+        .global(true),
+    )
     .arg(flag("auto-install", "Install missing tools without prompting").global(true))
     .subcommand(
         Command::new("track")
             .about("Inspect and update audio tracks")
-            .subcommand_required(true)
             .subcommand(update_options(
                 Command::new("update").about("Identify and update tags and cover art"),
             ))
@@ -110,84 +162,48 @@ pub fn command(mode: Mode) -> Result<Command> {
     .subcommand(
         Command::new("artwork")
             .about("Manage cover art")
-            .subcommand_required(true)
             .subcommand(
-                Command::new("embed")
-                    .about("Embed square cover art while preserving existing tags")
-                    .arg(files())
-                    .arg(
-                        Arg::new("artwork")
-                            .long("artwork")
-                            .value_name("IMAGE")
-                            .required_unless_present("url")
-                            .conflicts_with("url")
-                            .help("Image path or HTTP(S) URL"),
-                    )
-                    .arg(
-                        Arg::new("url")
-                            .long("url")
-                            .value_name("URL")
-                            .value_parser(parse_url)
-                            .help("Download this HTTP(S) artwork image"),
-                    )
-                    .arg(
-                        Arg::new("out-dir")
-                            .long("out-dir")
-                            .short('o')
-                            .value_name("DIRECTORY")
-                            .value_parser(clap::value_parser!(PathBuf))
-                            .help("Save copies in this directory"),
-                    )
-                    .arg(
-                        flag("in-place", "Replace the source after successful tagging").short('i'),
-                    ),
+                destination(
+                    Command::new("embed")
+                        .about("Embed square cover art while preserving existing tags")
+                        .arg(files()),
+                )
+                .arg(value("artwork", "IMAGE", "Image path or HTTP(S) URL").overrides_with("url"))
+                .arg(value("url", "URL", "Same as --artwork").overrides_with("artwork")),
             ),
     )
     .subcommand(
         Command::new("dependencies")
+            .alias("deps")
             .about("Manage required audio tools")
             .subcommand(Command::new("check").about("Verify ffmpeg and ffprobe versions"))
-            .subcommand(dependency_action(
-                "install",
-                "Install named or missing tools",
-            ))
-            .subcommand(dependency_action("update", "Update named or all tools")),
+            .subcommand(
+                dependency_action("install", "Install named or missing tools")
+                    .aliases(["add", "get"]),
+            )
+            .subcommand(dependency_action("update", "Update named or all tools").alias("upgrade")),
     )
     .subcommand(
         Command::new("self")
             .about("Manage this executable")
-            .subcommand_required(true)
-            .subcommand(Command::new("update").about("Install a published Rust release")),
+            .subcommand(
+                Command::new("upgrade")
+                    .alias("update")
+                    .about("Install the latest published release"),
+            ),
     );
+    let root = repeatable(root);
     cli_command_kit::setup(root, mode, &help_options()).map_err(|e| Error::Invalid(e.to_string()))
+}
+/// The last occurrence of a repeated flag wins on every command.
+fn repeatable(command: Command) -> Command {
+    command.args_override_self(true).mut_subcommands(repeatable)
 }
 fn dependency_action(name: &'static str, help: &'static str) -> Command {
     Command::new(name).about(help).arg(
         Arg::new("names")
             .value_name("DEPENDENCY")
             .num_args(0..)
-            .value_parser(["ffmpeg", "ffprobe"]),
+            .help("ffmpeg or ffprobe; omitted selects all that apply"),
     )
-}
-fn parse_date(raw: &str) -> std::result::Result<String, String> {
-    if raw.len() == 4 && raw.bytes().all(|b| b.is_ascii_digit())
-        || chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").is_ok() && raw.len() == 10
-    {
-        Ok(raw.into())
-    } else {
-        Err("date must be YYYY or a valid YYYY-MM-DD".into())
-    }
-}
-fn parse_url(raw: &str) -> std::result::Result<String, String> {
-    let url = url::Url::parse(raw).map_err(|e| e.to_string())?;
-    if matches!(url.scheme(), "http" | "https") && url.host().is_some() {
-        Ok(raw.into())
-    } else {
-        Err("artwork URL must use HTTP(S)".into())
-    }
-}
-fn parse_target(raw: &str) -> std::result::Result<String, String> {
-    Target::parse(raw)
-        .map(|_| raw.into())
-        .map_err(|e| e.to_string())
 }

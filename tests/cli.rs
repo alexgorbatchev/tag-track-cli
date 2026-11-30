@@ -1,3 +1,4 @@
+#![cfg(unix)]
 use cli_command_kit::Mode;
 use std::{io::Write, path::Path, process::Command, sync::Arc};
 use tag_track_cli::{CancellationToken, cli};
@@ -10,6 +11,10 @@ fn binary() -> Command {
         .env(
             "XDG_DATA_HOME",
             concat!(env!("CARGO_MANIFEST_DIR"), "/.tmp/data"),
+        )
+        .env(
+            "XDG_CACHE_HOME",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/.tmp/cache"),
         )
         .env_remove("TAG_TRACK_RUST_RELEASE_BASE_URL")
         .env_remove("TAG_TRACK_RUST_RELEASE_OWNER")
@@ -41,7 +46,7 @@ fn native_help_version_skill_and_validation() {
             vec!["dependencies", "install"],
             vec!["dependencies", "update"],
             vec!["self"],
-            vec!["self", "update"],
+            vec!["self", "upgrade"],
             vec!["skill"],
         ] {
             let mut args = vec!["tag-track"];
@@ -82,12 +87,8 @@ fn native_help_version_skill_and_validation() {
     }
     for args in [
         vec!["skill", "extra"],
-        vec!["--date", "2026-02-30"],
-        vec!["--date", "January"],
-        vec!["--progress-target", "http://bad"],
-        vec!["artwork", "embed"],
-        vec!["artwork", "embed", "--url", "ftp://example.com/image"],
-        vec!["dependencies", "install", "unknown"],
+        vec!["--force"],
+        vec!["track", "update", "--force"],
     ] {
         let mut all = vec!["tag-track"];
         all.extend(args);
@@ -98,36 +99,12 @@ fn native_help_version_skill_and_validation() {
                 .is_err()
         );
     }
-    for date in ["2020", "2020-02-29"] {
-        let matches = cli::command(Mode::Agent)
-            .unwrap()
-            .try_get_matches_from([
-                "tag-track",
-                "--date",
-                date,
-                "--in-place",
-                "--dry-run",
-                "--genre",
-                "Jazz",
-                "--album",
-                "Album",
-                "--title",
-                "Song",
-                "--artist",
-                "Artist",
-                "--source-url",
-                "https://example.com",
-            ])
-            .unwrap();
-        let o = cli::options(&matches, false);
-        assert!(o.in_place && o.dry_run);
-        assert_eq!(o.date.as_deref(), Some(date));
-        assert_eq!(o.genre.as_deref(), Some("Jazz"));
-        assert_eq!(o.source_url.as_deref(), Some("https://example.com"));
-    }
     let version = binary().arg("--version").output().unwrap();
     assert!(version.status.success());
-    assert_eq!(version.stdout, b"0.1.0\n");
+    assert_eq!(
+        version.stdout,
+        concat!(env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+    );
     let empty = binary().env("AGENT", "1").output().unwrap();
     assert!(
         empty.status.success(),
@@ -146,16 +123,16 @@ fn native_help_version_skill_and_validation() {
     assert!(help.status.success());
     assert!(help.stdout.starts_with(b"ALERT:"));
 }
-#[tokio::test]
-async fn unpublished_release_and_explicit_channel_are_typed() {
-    let token = CancellationToken::new();
-    let updater = cli::release_channel([None, None, None]).unwrap();
-    assert!(matches!(
-        updater
-            .update_to("0.1.0", Path::new("unused"), &token)
-            .await,
-        Err(cli_deps::Error::Unpublished)
-    ));
+#[test]
+fn releases_default_to_the_published_repository() {
+    let channel = cli::release_channel([None, None, None])
+        .unwrap()
+        .channel
+        .unwrap();
+    assert_eq!(
+        (channel.owner.as_str(), channel.repository.as_str()),
+        ("alexgorbatchev", "tag-track-cli")
+    );
     assert!(cli::release_channel([Some("http://127.0.0.1".into()), None, None]).is_err());
     assert!(
         cli::release_channel([
@@ -165,17 +142,11 @@ async fn unpublished_release_and_explicit_channel_are_typed() {
         ])
         .is_err()
     );
-    assert!(
-        cli::release_channel([
-            Some("http://127.0.0.1".into()),
-            Some("owner".into()),
-            Some("repo".into())
-        ])
-        .unwrap()
-        .channel
-        .is_some()
-    );
-    let output = binary().args(["self", "update"]).output().unwrap();
+    let output = binary()
+        .env("TAG_TRACK_RUST_RELEASE_OWNER", "owner")
+        .args(["self", "update"])
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr)
@@ -184,6 +155,77 @@ async fn unpublished_release_and_explicit_channel_are_typed() {
         1
     );
     assert!(output.stdout.is_empty());
+}
+#[test]
+fn upgrade_results_are_structured_or_readable() {
+    use cli_deps::{Error, Update};
+    let report = |update, json, mode| {
+        let mut bytes = Vec::new();
+        let result = cli::report_upgrade(update, "1.0.0", json, mode, &mut bytes);
+        (result.is_ok(), String::from_utf8(bytes).unwrap())
+    };
+    let current = || Ok(Update::Current("1.0.0".into()));
+    let installed = || Ok(Update::Installed("1.1.0".into()));
+    for (update, json, mode, ok, text) in [
+        (
+            current(),
+            true,
+            Mode::Agent,
+            true,
+            "{\"status\":\"current\",\"version\":\"1.0.0\"}\n",
+        ),
+        (
+            installed(),
+            true,
+            Mode::Human,
+            true,
+            "{\"status\":\"ok\",\"version\":\"1.1.0\"}\n",
+        ),
+        (
+            Err(Error::Message("offline".into())),
+            true,
+            Mode::Human,
+            false,
+            "{\"status\":\"error\",\"version\":\"1.0.0\",\"error\":\"offline\"}\n",
+        ),
+        (
+            Err(Error::Message("offline".into())),
+            false,
+            Mode::Human,
+            false,
+            "",
+        ),
+        (
+            current(),
+            false,
+            Mode::Agent,
+            true,
+            "upgrade: current\nversion: 1.0.0\n",
+        ),
+        (
+            installed(),
+            false,
+            Mode::Agent,
+            true,
+            "upgrade: ok\nversion: 1.1.0\n",
+        ),
+        (
+            current(),
+            false,
+            Mode::Human,
+            true,
+            "tag-track is already up to date (version 1.0.0).\n",
+        ),
+        (
+            installed(),
+            false,
+            Mode::Human,
+            true,
+            "Successfully upgraded tag-track to version 1.1.0!\n",
+        ),
+    ] {
+        assert_eq!(report(update, json, mode), (ok, text.to_owned()));
+    }
 }
 fn install_script(path: &Path, name: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -205,7 +247,9 @@ fn manager(path: &Path, install: bool) -> cli_deps::Manager {
         bin_dir: Some(path.to_owned()),
         runner: Some(Arc::new(cli_deps::ProcessRunner {
             path: Some(path.as_os_str().to_owned()),
+            ..Default::default()
         })),
+        search_path: Some(path.as_os_str().to_owned()),
         ..Default::default()
     })
     .unwrap()
@@ -232,17 +276,40 @@ async fn dependencies_install_recheck_and_keep_noninteractive_consent_explicit()
             .unwrap()
             .try_get_matches_from(all)
             .unwrap();
-        let mut output = Vec::new();
-        cli::dependencies(&m, matches.subcommand().unwrap().1, &token, &mut output)
-            .await
-            .unwrap();
+        let sub = matches.subcommand().unwrap().1;
+        for (json, mode) in [
+            (false, Mode::Agent),
+            (false, Mode::Human),
+            (true, Mode::Agent),
+        ] {
+            let mut output = Vec::new();
+            cli::dependencies(&m, sub, json, mode, &token, &mut output)
+                .await
+                .unwrap();
+            assert!(!output.is_empty());
+        }
+        if sub.subcommand().is_some_and(|(verb, _)| verb == "update") {
+            let mut output = Vec::new();
+            cli::dependencies(&m, sub, true, Mode::Agent, &token, &mut output)
+                .await
+                .unwrap();
+            let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(report["status"], "ok");
+            assert_eq!(report["changed"], serde_json::json!(["ffmpeg"]));
+            assert_eq!(report["dependencies"][0]["detectedVersion"], "9.0.0");
+            assert_eq!(report["dependencies"][0]["minVersion"], "4.4");
+        }
     }
-    let matches = cli::command(Mode::Agent)
-        .unwrap()
-        .try_get_matches_from(["tag-track", "dependencies", "check"])
-        .unwrap();
+    let parse = |args: &[&str]| {
+        cli::command(Mode::Agent)
+            .unwrap()
+            .try_get_matches_from(args)
+            .unwrap()
+    };
+    let check = parse(&["tag-track", "deps", "check"]);
+    let check = check.subcommand().unwrap().1;
     assert!(
-        cli::dependencies(&m, matches.subcommand().unwrap().1, &token, &mut Broken)
+        cli::dependencies(&m, check, false, Mode::Agent, &token, &mut Broken)
             .await
             .is_err()
     );
@@ -252,9 +319,47 @@ async fn dependencies_install_recheck_and_keep_noninteractive_consent_explicit()
         cli::ensure(&m, true, Mode::Agent, &token).await.is_err(),
         "installer success cannot prove the tool is available"
     );
+    for (json, mode, text) in [
+        (
+            false,
+            Mode::Agent,
+            "ffmpeg: missing\nstatus: error\nerror: required dependencies: ffmpeg (not installed, required >= 4.4)\n",
+        ),
+        (
+            false,
+            Mode::Human,
+            "ffmpeg: missing in $PATH [FAIL] - executable not found\n",
+        ),
+        (true, Mode::Agent, "\"status\":\"error\""),
+    ] {
+        let mut output = Vec::new();
+        assert!(
+            cli::dependencies(&m, check, json, mode, &token, &mut output)
+                .await
+                .is_err()
+        );
+        let output = String::from_utf8(output).unwrap();
+        let expected = text.split(" - ").next().unwrap();
+        assert!(output.contains(expected), "{output}");
+    }
+    let unknown = parse(&["tag-track", "dependencies", "get", "unknown"]);
+    let unknown = unknown.subcommand().unwrap().1;
     let mut output = Vec::new();
     assert!(
-        cli::dependencies(&m, matches.subcommand().unwrap().1, &token, &mut output)
+        cli::dependencies(&m, unknown, true, Mode::Agent, &token, &mut output)
+            .await
+            .is_err()
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report["status"], "error");
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown dependency")
+    );
+    assert!(
+        cli::dependencies(&m, unknown, false, Mode::Agent, &token, &mut Vec::new())
             .await
             .is_err()
     );
@@ -276,22 +381,29 @@ fn rendering_handles_modes_and_write_errors() {
     for mode in [Mode::Human, Mode::Agent] {
         for dry_run in [false, true] {
             let outcome = tag_track_cli::Outcome {
+                source: dirs::home_dir().unwrap().join("Music/source.flac"),
                 path: dirs::home_dir().unwrap().join("Music/song.flac"),
                 metadata: metadata.clone(),
+                comment: None,
                 dry_run,
+                warning: None,
             };
+            let options = tag_track_cli::Options::default();
             let mut bytes = Vec::new();
-            cli::print_outcome(&outcome, mode, &mut bytes).unwrap();
+            cli::print_outcome(&outcome, &options, mode, &mut bytes).unwrap();
             let text = String::from_utf8(bytes).unwrap();
-            assert!(text.contains("~/Music/song.flac"));
+            let shown = if dry_run {
+                "~/Music/source.flac"
+            } else {
+                "~/Music/song.flac"
+            };
+            assert!(text.contains(shown), "{text}");
             assert!(text.contains("Song from [~/Music]"));
-            if dry_run || mode == Mode::Agent {
-                assert!(text.contains("Album"));
-                assert!(text.contains("2021-03-04"));
-                assert!(text.contains("https://example.com/cover.jpg"));
-                assert!(text.contains("Fixture"));
-            }
-            assert!(cli::print_outcome(&outcome, mode, &mut Broken).is_err());
+            assert!(text.contains("Album"));
+            assert!(text.contains("2021"));
+            assert!(text.contains("Fixture"));
+            assert_eq!(text.contains("https://example.com/cover.jpg"), dry_run);
+            assert!(cli::print_outcome(&outcome, &options, mode, &mut Broken).is_err());
         }
     }
     let info = audio_metadata::inspect::Inspection::default();
@@ -349,7 +461,7 @@ fn native_cli_pipeline_progress_inspection_artwork_and_partial_failure() {
     assert!(verbose.status.success());
     let diagnostics = String::from_utf8(verbose.stderr).unwrap();
     assert!(diagnostics.contains("Processing:"));
-    assert!(diagnostics.contains("Metadata source: Fixture cache"));
+    assert!(diagnostics.contains("Metadata source: Fixture cache [cached]"));
     let output = binary()
         .env("AGENT", "1")
         .env("XDG_CACHE_HOME", tmp.path().join("cache"))
@@ -374,8 +486,12 @@ fn native_cli_pipeline_progress_inspection_artwork_and_partial_failure() {
             .unwrap();
         assert!(result.status.success());
         let text = String::from_utf8(result.stdout).unwrap();
-        assert!(text.contains("comment: Chosen comment"));
-        assert!(text.contains("date: 2021-03-04"));
+        let (comment, date) = if mode == "1" {
+            ("\ncomment: Chosen comment\n", "\ndate: 2021-03-04\n")
+        } else {
+            ("  Comment: Chosen comment\n", "  Date / Year: 2021-03-04\n")
+        };
+        assert!(text.contains(comment) && text.contains(date), "{text}");
     }
     let preview = binary()
         .env("AGENT", "1")
@@ -412,7 +528,7 @@ fn native_cli_pipeline_progress_inspection_artwork_and_partial_failure() {
     .unwrap();
     let result = child.wait_with_output().unwrap();
     assert!(result.status.success());
-    assert!(String::from_utf8_lossy(&result.stdout).contains("[DRY RUN]"));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("[DRY RUN - file was not modified]"));
     let partial = binary()
         .args(["track", "inspect"])
         .arg(&source)
@@ -420,7 +536,7 @@ fn native_cli_pipeline_progress_inspection_artwork_and_partial_failure() {
         .output()
         .unwrap();
     assert_eq!(partial.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&partial.stdout).contains("has_artwork: false"));
+    assert!(String::from_utf8_lossy(&partial.stdout).contains("Cover Art: none"));
     assert_eq!(
         String::from_utf8_lossy(&partial.stderr)
             .matches("ERR:")
@@ -448,7 +564,9 @@ fn native_cli_pipeline_progress_inspection_artwork_and_partial_failure() {
         .arg(tmp.path().join("art/Artist - Song.flac"))
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&inspection.stdout).contains("artwork_dimensions: 1400x1400"));
+    assert!(
+        String::from_utf8_lossy(&inspection.stdout).contains("Cover Art: 1400x1400 (1:1 square)")
+    );
     let error = binary()
         .env("TAG_TRACK_PROGRESS_TARGET", "invalid")
         .arg(&source)
@@ -469,6 +587,8 @@ fn native_cli_pipeline_progress_inspection_artwork_and_partial_failure() {
     assert_eq!(batch.status.code(), Some(1));
     let event: serde_json::Value = serde_json::from_slice(&batch.stdout).unwrap();
     assert_eq!(event["type"], "error");
+    assert_eq!(event["phase"], "identify");
+    assert_eq!(event["error"], "file not found or is directory");
 }
 
 #[test]
@@ -535,7 +655,7 @@ fn native_artwork_path_rejects_json_before_any_output_commit() {
     assert!(!tmp.path().join("out").exists());
     let output = binary().args(["dependencies", "check"]).output().unwrap();
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("ffprobe: OK"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("All dependencies met."));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -545,7 +665,10 @@ async fn explicit_current_release_channel_runs_native_self_updater_offline() {
     let app = axum::Router::new().fallback(axum::routing::any(|| async {
         (
             axum::http::StatusCode::FOUND,
-            [("location", "/owner/repo/releases/tag/v0.1.0")],
+            [(
+                "location",
+                concat!("/owner/repo/releases/tag/v", env!("CARGO_PKG_VERSION")),
+            )],
         )
     }));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -556,7 +679,7 @@ async fn explicit_current_release_channel_runs_native_self_updater_offline() {
         )
         .env("TAG_TRACK_RUST_RELEASE_OWNER", "owner")
         .env("TAG_TRACK_RUST_RELEASE_REPO", "repo")
-        .args(["self", "update"])
+        .args(["self", "upgrade"])
         .output()
         .unwrap();
     assert!(
@@ -564,7 +687,13 @@ async fn explicit_current_release_channel_runs_native_self_updater_offline() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"update: current\nversion: 0.1.0\n");
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "Checking for newer tag-track release (current version: {version})...\ntag-track is already up to date (version {version}).\n"
+        )
+    );
     server.abort();
 }
 

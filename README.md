@@ -15,20 +15,22 @@
 
 # How it Really Works
 
-- Recognition sends audio fingerprints to Shazam and AcoustID, then uses iTunes and MusicBrainz metadata fallbacks. Filename hints retain remix descriptions; output names remove bracket descriptions and unsafe filename characters.
-- MP3, FLAC, M4A, Ogg Vorbis and WAV audio packets are copied without transcoding. Output defaults to the source directory: when the generated name matches the source, that file is atomically updated. Use a separate `--out-dir` to retain the original. Distinct existing destinations are preserved; in-place source removal follows a successful atomic output commit.
-- Metadata and artwork cache under `$XDG_CACHE_HOME/tag-track` or the platform cache directory. `--refresh` and `--no-cache` bypass caches. Dry runs identify tracks but skip image reads and audio writes.
-- `--comment` supplies the provenance comment verbatim. Otherwise it records the source, metadata provider and tagging date. Artwork-only edits preserve other tags.
-- Human output prints `DONE:` paths; `AGENT=1` prints compact fields. Optional NDJSON progress supports sockets, inherited descriptors, stdout and stderr. A failed batch exits nonzero and retains earlier successful outputs; cancellation exits 130.
+- Recognition sends audio fingerprints to Shazam and AcoustID. When neither knows the audio, iTunes and MusicBrainz are searched with the file name or the `--artist` and `--title` hints. A search result must match the known artist; without one, its title must match exactly. The last resort is the file name itself.
+- MP3, FLAC, M4A, Ogg Vorbis, Opus, Speex, WAV, AIFF and ADTS AAC packets are copied without transcoding. Only the edited tags change: other tags, custom fields and private frames stay. Tags no provider knows keep their current values. A new cover replaces every embedded picture.
+- Output is named `<Artist> - <Title>.<ext>` in the source directory, with video IDs and unsafe characters removed. When that name is the source, it is replaced atomically; a different existing file is never overwritten. Use a separate `--out-dir` to retain the original. `--in-place` removes a renamed source after its output is committed.
+- `--no-lookup` skips identification and the network: only the tags given as flags are written, an empty value clears a tag, and the file name stays.
+- An omitted `--comment` keeps your text and refreshes the generated provenance after it. `--comment` replaces the whole comment, and `--comment ""` clears it.
+- Metadata and artwork cache under `$XDG_CACHE_HOME/tag-track` or the platform cache directory. `--refresh` looks everything up again and replaces the cached entries; `--no-cache` neither reads nor writes. Dry runs identify tracks but skip image reads and audio writes.
+- Human output prints `DONE:` paths, `AGENT=1` prints compact fields, and `--json` prints one object with a result per file. Optional NDJSON progress supports sockets, inherited descriptors, stdout and stderr. A failed batch exits nonzero and retains earlier successful outputs; cancellation exits 130.
 
 # Installation
 
-Rust release artifacts are unpublished. The original project's Go release archives do not contain this Rust executable. This independent local repository has no configured release channel.
+Download the archive for your platform from [GitHub Releases](https://github.com/alexgorbatchev/tag-track-cli/releases) and put the `tag-track` executable on `PATH`. Releases cover Linux, macOS and Windows on amd64 and arm64. Contributor build instructions are in [AGENTS.md](AGENTS.md).
 
 # Setup
 
-- [FFmpeg and FFprobe](https://ffmpeg.org/download.html) 4.4 or later provide audio decoding and inspection. Check with `tag-track dependencies check`; `dependencies install` explicitly installs missing tools through the supported system package manager.
-- Run on Unix; Linux is the verified platform. Audio identification and remote artwork need network access to their providers.
+- [FFmpeg and FFprobe](https://ffmpeg.org/download.html) 4.4 or later provide audio decoding and inspection. Check with `tag-track dependencies check`; `dependencies install` installs missing tools through the supported system package manager.
+- Audio identification and remote artwork need network access to their providers.
 
 # Quick Start
 
@@ -36,13 +38,16 @@ Rust release artifacts are unpublished. The original project's Go release archiv
 tag-track track inspect 'Music/Artist - Song.flac'
 tag-track 'Music/Artist - Song.flac' --dry-run
 tag-track 'Music/Artist - Song.flac' --out-dir tagged --comment 'My source note'
+tag-track 'Music/Artist - Song.flac' --no-lookup --title 'Song (Extended Mix)'
 tag-track artwork embed 'Music/Artist - Song.flac' --artwork cover.png --in-place
+fetch-track 'Artist - Song' --skip-metadata --out-dir downloads | tag-track --out-dir tagged
 ```
 
 Sample Output from a matching track:
 
 ```text
-Matched: Artist - Song
+  - matched: "Artist - Song" (Album, 2024)
+  - source: Shazam API
 DONE: tagged/Artist - Song.flac
 ```
 
@@ -53,6 +58,8 @@ Global options:
 | Flag | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--version` | | `false` | Print the raw version. |
+| `--json` | | `false` | Print one structured result; diagnostics stay on stderr. |
+| `--job-id ID` | | Generated | Job ID in progress events. |
 | `--verbose` | `-v` | `false` | Print processing paths and metadata providers on stderr; disable the spinner. |
 | `--auto-install` | | `false` | Authorize installing missing or outdated audio tools. |
 | `--help` | `-h` | `false` | Show command help. |
@@ -62,37 +69,42 @@ Global options:
 | Flag | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--out-dir DIRECTORY` | `-o` | Source directory | Save tagged copies here. |
-| `--in-place` | `-i` | `false` | Replace each source after committing output; overrides out-dir. |
-| `--refresh` | | `false` | Bypass all caches and identify again. |
-| `--no-cache` | | `false` | Bypass all caches. |
+| `--in-place` | `-i` | `false` | Write beside each source and remove a renamed source; overrides out-dir. |
+| `--refresh` | | `false` | Look up again and replace cached results. |
+| `--no-cache` | | `false` | Neither read nor write caches, also with refresh. |
+| `--no-lookup` | | `false` | Write only the tags given as flags; conflicts with `--source-url`. |
 | `--dry-run` | | `false` | Preview metadata without artwork or audio writes. |
 | `--artist VALUE` | | Unset | Override artist and search hint. |
 | `--title VALUE` | | Unset | Override title and search hint. |
 | `--album VALUE` | | Unset | Override album. |
-| `--date VALUE` | | Unset | Override YYYY or valid YYYY-MM-DD release date. |
+| `--date VALUE` | | Unset | Override YYYY, YYYY-MM or YYYY-MM-DD release date. |
 | `--genre VALUE` | | Unset | Override genre. |
-| `--comment VALUE` | | Generated provenance | Set the comment verbatim. |
+| `--comment VALUE` | | Kept, with provenance | Replace the comment; an empty value clears it. |
 | `--source-url VALUE` | | Local file | Record a source in provenance. |
-| `--artwork VALUE` | | Provider artwork | Local image path or HTTP(S) URL. |
+| `--artwork VALUE` | | Provider artwork | Local image path or HTTP(S) URL; a requested cover must succeed. |
 | `--progress-target URI` | | Unset | Send NDJSON to stdout, stderr, fd://N, unix://PATH or tcp://HOST:PORT. |
-| `--progress-socket PATH` | | Unset | Unix socket target if progress-target is absent. |
+| `--progress-socket PATH` | | Unset | Target used if progress-target is absent. |
 
 `tag-track artwork embed [FILE...]`:
 
 | Flag | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--artwork IMAGE` | | Required unless URL | Embed a local image or HTTP(S) image URL. |
-| `--url URL` | | Required unless artwork | Download an HTTP(S) image; mutually exclusive with artwork. |
+| `--url URL` | | Required unless artwork | Same as artwork; the last one given is used. |
 | `--out-dir DIRECTORY` | `-o` | Source directory | Save copies here. |
-| `--in-place` | `-i` | `false` | Replace the source after successful output commit. |
+| `--in-place` | `-i` | `false` | Write beside the source and remove a renamed source. |
 
 # Pipelines and Automation
 
-Supply one path per stdin line, or pipe `DONE: <path>` / `output: <path>` results. A sole `-` selects stdin. Result-prefixed paths take precedence over surrounding log lines. `AGENT=1 tag-track skill` prints the canonical source skill installation instruction offline; the local Rust skill is present but publication is pending.
+Supply one path per stdin line, or pipe `DONE: <path>` / `output: <path>` results. A sole `-` selects stdin. Result-prefixed paths take precedence over surrounding log lines. `AGENT=1 tag-track skill` prints the skill installation instruction offline. `tag-track completion SHELL` prints a completion script.
 
-`TAG_TRACK_PROGRESS_TARGET` supplies a default NDJSON destination. Designated inherited descriptors must have exclusive writers while in use. Event output to stdout or stderr suppresses human results. See the [usage skill](skills/tag-track/SKILL.md) for complete event, environment and error contracts.
+`TAG_TRACK_PROGRESS_TARGET` supplies a default NDJSON destination. Designated inherited descriptors must have exclusive writers while in use. Event output to stdout suppresses text results; a `--json` result still follows the events. JSON and events carry real paths, and text folds the home directory to `~`. See the [usage skill](skills/tag-track/SKILL.md) for complete event, environment and error contracts.
 
-`self update` requires all of `TAG_TRACK_RUST_RELEASE_BASE_URL`, `TAG_TRACK_RUST_RELEASE_OWNER` and `TAG_TRACK_RUST_RELEASE_REPO` to identify an explicit published Rust channel. HTTPS is required except for loopback HTTP testing. An absent channel returns an unpublished-release error.
+`self upgrade` installs the latest GitHub release. Another channel requires all of `TAG_TRACK_RUST_RELEASE_BASE_URL`, `TAG_TRACK_RUST_RELEASE_OWNER` and `TAG_TRACK_RUST_RELEASE_REPO`; HTTPS is required except for loopback HTTP testing.
+
+# Go Implementation
+
+Versions up to 1.2.0 were written in Go. The last Go revision is on the `go-legacy` branch.
 
 # License
 

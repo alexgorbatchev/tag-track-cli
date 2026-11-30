@@ -4,6 +4,8 @@ use std::{
     sync::LazyLock,
 };
 
+const LIMIT: usize = 8 * 1024 * 1024;
+
 static VIDEO_ID: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\s*\[[a-zA-Z0-9_-]{11}\]\s*").expect("valid video ID regex")
 });
@@ -62,6 +64,7 @@ pub fn files_from_lines(raw: &str) -> Result<Vec<PathBuf>> {
 
 /// Read the designated input descriptor exclusively until EOF or cancellation.
 /// Its caller retains ownership; O_NONBLOCK is restored on every return path.
+#[cfg(unix)]
 pub async fn read_descriptor(
     fd: std::os::fd::BorrowedFd<'_>,
     token: &crate::CancellationToken,
@@ -77,7 +80,6 @@ pub async fn read_descriptor(
     }
     // SAFETY: fcntl returned a fresh descriptor, owned only by this File.
     let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(duplicate) });
-    const LIMIT: usize = 8 * 1024 * 1024;
     let mut bytes = Vec::new();
     if file.metadata()?.is_file() {
         file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
@@ -131,28 +133,32 @@ pub async fn read_descriptor(
     decode(bytes)
 }
 fn decode(bytes: Vec<u8>) -> Result<String> {
-    if bytes.len() > 8 * 1024 * 1024 {
+    if bytes.len() > LIMIT {
         return Err(Error::Invalid("stdin exceeds 8 MiB".into()));
     }
     String::from_utf8(bytes).map_err(|_| {
         Error::Invalid("stdin paths must use UTF-8; pass native paths as file arguments".into())
     })
 }
+#[cfg(unix)]
 struct InputDescriptor {
     file: std::fs::File,
     flags: i32,
 }
+#[cfg(unix)]
 impl std::os::fd::AsRawFd for InputDescriptor {
     fn as_raw_fd(&self) -> i32 {
         self.file.as_raw_fd()
     }
 }
+#[cfg(unix)]
 impl Drop for InputDescriptor {
     fn drop(&mut self) {
         use std::os::fd::AsRawFd;
         unsafe { libc::fcntl(self.as_raw_fd(), libc::F_SETFL, self.flags) };
     }
 }
+#[cfg(unix)]
 pub async fn read_stdin(token: &crate::CancellationToken) -> Result<String> {
     // SAFETY: the standard input descriptor is borrowed only for this call.
     read_descriptor(
@@ -160,4 +166,22 @@ pub async fn read_stdin(token: &crate::CancellationToken) -> Result<String> {
         token,
     )
     .await
+}
+/// The console and pipes have no portable readiness API here. A detached thread
+/// reads them, so a pending read does not delay cancellation or process exit.
+#[cfg(not(unix))]
+pub async fn read_stdin(token: &crate::CancellationToken) -> Result<String> {
+    use std::io::{self, Read};
+    let (send, receive) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = io::stdin().take(LIMIT as u64 + 1).read_to_end(&mut bytes);
+        // The receiver is gone after cancellation.
+        let _ = send.send(read.map(|_| bytes));
+    });
+    tokio::select! {
+        biased;
+        _ = token.cancelled() => Err(audio_metadata::Error::Cancelled.into()),
+        read = receive => decode(read.map_err(io::Error::other)??),
+    }
 }
