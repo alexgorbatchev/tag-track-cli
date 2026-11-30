@@ -119,7 +119,7 @@ dependencies = [
 [[package]]
 name = "audio-metadata"
 version = "0.1.0"
-source = "git+https://github.com/alexgorbatchev/fetch-track-cli.git?rev=184cc8263847f939dc44c36afc9c431aa6e0c32f#184cc8263847f939dc44c36afc9c431aa6e0c32f"
+source = "git+https://github.com/alexgorbatchev/fetch-track-cli.git?rev=1fac2fed56817ca381e03d36e0afa082d54408ff#1fac2fed56817ca381e03d36e0afa082d54408ff"
 dependencies = [
  "audio-chromaprint",
  "chrono",
@@ -414,7 +414,7 @@ dependencies = [
 [[package]]
 name = "cli-event-stream"
 version = "0.1.0"
-source = "git+https://github.com/alexgorbatchev/fetch-track-cli.git?rev=184cc8263847f939dc44c36afc9c431aa6e0c32f#184cc8263847f939dc44c36afc9c431aa6e0c32f"
+source = "git+https://github.com/alexgorbatchev/fetch-track-cli.git?rev=1fac2fed56817ca381e03d36e0afa082d54408ff#1fac2fed56817ca381e03d36e0afa082d54408ff"
 dependencies = [
  "libc",
  "serde",
@@ -2240,7 +2240,6 @@ dependencies = [
  "image",
  "indicatif",
  "libc",
- "lofty",
  "regex",
  "serde",
  "serde_json",

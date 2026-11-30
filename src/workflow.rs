@@ -3,11 +3,11 @@ use crate::{
     identify::{Hint, identify},
     input,
     progress::{EnvelopeReporter, Event, MetadataInfo, ResultInfo},
-    tags::{self, Edits},
 };
 use audio_metadata::{
     inspect::inspect,
     metadata::{Metadata, Resolver},
+    tag::{self, TagUpdate},
 };
 use std::{
     ffi::OsString,
@@ -352,13 +352,13 @@ impl Workflow {
         options: &Options,
         artwork: Option<Vec<u8>>,
         token: &CancellationToken,
-    ) -> Result<Edits> {
+    ) -> Result<TagUpdate> {
         match options.action {
-            Action::Artwork => Ok(Edits {
+            Action::Artwork => Ok(TagUpdate {
                 artwork,
                 ..Default::default()
             }),
-            Action::Edit => Ok(Edits {
+            Action::Edit => Ok(TagUpdate {
                 title: options.title.clone(),
                 artist: options.artist.clone(),
                 album: options.album.clone(),
@@ -391,7 +391,7 @@ impl Workflow {
                 let known = |value: &str, given: &Option<String>| {
                     (given.is_some() || !value.is_empty()).then(|| value.to_owned())
                 };
-                Ok(Edits {
+                Ok(TagUpdate {
                     title: known(&metadata.title, &options.title),
                     artist: known(&metadata.artist, &options.artist),
                     album: known(&metadata.album, &options.album),
@@ -408,12 +408,12 @@ impl Workflow {
         &self,
         source: &Path,
         target: &Path,
-        edits: Edits,
+        edits: TagUpdate,
         options: &Options,
         token: &CancellationToken,
     ) -> Result<()> {
         let (input, output, cancellation) = (source.to_owned(), target.to_owned(), token.clone());
-        tokio::task::spawn_blocking(move || tags::write(&input, &output, &edits, &cancellation))
+        tokio::task::spawn_blocking(move || tag::write(&input, &output, &edits, &cancellation))
             .await
             .map_err(|e| Error::Invalid(format!("audio tag worker: {e}")))??;
         if options.in_place && std::fs::canonicalize(source)? != std::fs::canonicalize(target)? {

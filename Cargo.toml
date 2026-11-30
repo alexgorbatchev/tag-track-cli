@@ -10,16 +10,15 @@ name = "tag-track"
 path = "src/main.rs"
 
 [dependencies]
-audio-metadata = { git = "https://github.com/alexgorbatchev/fetch-track-cli.git", rev = "184cc8263847f939dc44c36afc9c431aa6e0c32f" }
+audio-metadata = { git = "https://github.com/alexgorbatchev/fetch-track-cli.git", rev = "1fac2fed56817ca381e03d36e0afa082d54408ff" }
 cli-command-kit = { git = "https://github.com/alexgorbatchev/cli-command-kit-rust.git", rev = "e0c4b362ee18003dca18530b37f2dbcb5fc0069b" }
 cli-deps = { git = "https://github.com/alexgorbatchev/deps-rust.git", rev = "daefd71b465a73a396b8f677627e846b33e6e12e" }
-cli-event-stream = { git = "https://github.com/alexgorbatchev/fetch-track-cli.git", rev = "184cc8263847f939dc44c36afc9c431aa6e0c32f" }
+cli-event-stream = { git = "https://github.com/alexgorbatchev/fetch-track-cli.git", rev = "1fac2fed56817ca381e03d36e0afa082d54408ff" }
 chrono = "0.4"
 clap = { version = "4.6", features = ["string"] }
 dialoguer = "0.12"
 dirs = "7"
 indicatif = "0.18"
-lofty = "0.25"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
