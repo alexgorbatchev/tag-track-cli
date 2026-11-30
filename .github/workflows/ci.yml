@@ -1,51 +1,48 @@
 name: CI
 
 on:
+  workflow_dispatch:
+  workflow_call:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
+  check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          go-version-file: 'go.mod'
+          components: clippy, rustfmt, llvm-tools-preview
 
-      - name: Check module hygiene
-        run: go mod tidy -diff
+      - uses: Swatinem/rust-cache@v2
 
       - uses: extractions/setup-just@v4
 
-      - name: Build
-        run: go build ./...
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
 
-      - name: Vet
-        run: go vet ./...
+      - name: Restore prebuilt FFmpeg and ffprobe
+        uses: AnimMouse/setup-ffmpeg@178e0b4a408f06ce40d896c3cd79f50fa6f8b0c3 # v1
+        with:
+          version: '8.1'
 
-      - name: Install audio test dependencies
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-
-      - name: Test and verify the user cache is unchanged
+      - name: Verify audio tools
         run: |
-          cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/tag-track"
-          snapshot_cache() {
-            if [ -e "$cache_root" ]; then
-              find "$cache_root" -ls
-            fi
-          }
-          before="$(snapshot_cache)"
-          just test
-          after="$(snapshot_cache)"
-          if [ "$before" != "$after" ]; then
-            echo 'Tests modified the user tag-track cache' >&2
-            exit 1
-          fi
+          ffmpeg -version
+          ffprobe -version
+
+      - name: Check
+        run: just check
