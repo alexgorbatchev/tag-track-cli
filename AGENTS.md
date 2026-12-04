@@ -42,7 +42,7 @@ Use stable Rust, Just, FFmpeg/FFprobe 4.4+, cargo-llvm-cov and llvm-tools. Relea
 ## Verification and boundaries
 
 - Update `skills/tag-track/SKILL.md` and references in the same change as any command, argument, flag, type, default, environment, output or side effect. Maintain the live-interface drift test and metadata timestamps.
-- Every change affecting execution results requires a corresponding test-file change and at least 90% line coverage; `scripts/` is excluded. Record genuine failing tests, implement, temporarily disable the implementation, verify failure, restore exactly and rerun.
+- For executable behavior changes, add or update meaningful behavioral tests and apply the coverage scope and metrics in the `programming` skill. Record genuine failing tests, implement, temporarily disable the implementation, verify failure, restore exactly and rerun.
 - Use synthetic audio, local HTTP and isolated caches. Never run self-update against the live executable or the published channel. Isolate `XDG_CACHE_HOME` and `XDG_DATA_HOME` in tests that run the executable. Never make live recognition, cloud or package-install writes during tests.
 - Store temporary fixtures/evidence in `.tmp/`. Keep runtime errors and generated files out of Git. Preserve source MIT attribution and direct dependency licenses.
 - Persist only standing project rules here; update rules in place. Keep task history, progress, assignments and handoffs outside this file.
