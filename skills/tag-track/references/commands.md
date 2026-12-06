@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-14 10:03
-last_modified: 2026-11-30 12:10
+last_modified: 2026-12-05 18:31
 status: current
 ---
 
@@ -62,4 +62,4 @@ status: current
 
 ## `artwork embed` flags
 
-`--artwork IMAGE` is string, unset, and `--url URL` is string, unset: local image or HTTP(S) URL. One is required and the last one given is used. `--out-dir DIRECTORY`, `-o` is path, unset: each source directory effectively. `--in-place`, `-i` is bool, false: write in the source directory and remove a renamed source, ignoring out-dir. Global flags and `--help`, `-h` apply.
+`--artwork IMAGE` is string, unset, and `--url URL` is string, unset: local image or HTTP(S) URL. One is required and the last one given is used. `--out-dir DIRECTORY`, `-o` is path, unset: each source directory effectively. `--in-place`, `-i` is bool, false: write in the source directory and remove a renamed source, ignoring out-dir. `--prepared-artwork` is bool, false: embed a prepared JPEG or PNG using its existing dimensions. Global flags and `--help`, `-h` apply.

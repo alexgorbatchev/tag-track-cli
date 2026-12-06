@@ -4,7 +4,7 @@ description: Use when identifying, inspecting or updating audio tags and cover a
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-14 10:03
-  last_modified: 2026-11-30 12:10
+  last_modified: 2026-12-05 18:22
   status: current
 ---
 
@@ -44,6 +44,8 @@ Embed square artwork while preserving the existing tags:
 ```sh
 AGENT=1 tag-track artwork embed 'Music/Artist - Song.flac' --artwork cover.png --in-place
 ```
+
+Add `--prepared-artwork` when an existing JPEG or PNG should retain its dimensions.
 
 Pipe `DONE: <path>`, `output: <path>` or one plain path per line through stdin. Use a sole `-` file argument to select stdin explicitly. Check the process status after a batch: successful earlier outputs remain when a later file fails.
 

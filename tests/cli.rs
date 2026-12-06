@@ -592,6 +592,62 @@ fn native_cli_pipeline_progress_inspection_artwork_and_partial_failure() {
 }
 
 #[test]
+fn prepared_artwork_keeps_rectangular_dimensions() {
+    let tmp = temp();
+    let audio = tmp.path().join("track.flac");
+    let fixture = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=0.2",
+            "-metadata",
+            "album=Original album",
+        ])
+        .arg(&audio)
+        .output()
+        .unwrap();
+    assert!(
+        fixture.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fixture.stderr)
+    );
+
+    let cover = tmp.path().join("rectangular.png");
+    image::RgbImage::new(41, 29).save(&cover).unwrap();
+    let embedded = binary()
+        .args(["artwork", "embed", "--prepared-artwork", "--in-place"])
+        .arg("--artwork")
+        .arg(&cover)
+        .arg(&audio)
+        .output()
+        .unwrap();
+    assert!(
+        embedded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&embedded.stderr)
+    );
+
+    let inspected = binary()
+        .args(["--json", "track", "inspect"])
+        .arg(&audio)
+        .output()
+        .unwrap();
+    assert!(
+        inspected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspected.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    let tags = &result["results"][0]["inspection"];
+    assert_eq!(tags["artwork_width"], 41);
+    assert_eq!(tags["artwork_height"], 29);
+    assert_eq!(tags["album"], "Original album");
+}
+
+#[test]
 fn pending_stdin_signal_cancels_process_without_runtime_hang() {
     let mut child = binary()
         .arg("-")

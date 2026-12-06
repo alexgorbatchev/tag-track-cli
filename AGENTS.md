@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-14 10:03
-last_modified: 2026-11-30 12:10
+last_modified: 2026-12-05 18:31
 status: current
 ---
 
@@ -26,7 +26,7 @@ Use stable Rust, Just, FFmpeg/FFprobe 4.4+, cargo-llvm-cov and llvm-tools. Relea
 - Delegate recognition, provider searches, inspection, tag writing, cover encoding, cache and subprocess handling to `audio-metadata`; progress transport to `cli-event-stream`; dependency/release operations to `cli-deps`; formatting/help/skill metadata to `cli-command-kit`. Keep this CLI's identification policy (`src/identify.rs`), event schema, overrides and provenance policy here.
 - Edit tags through each format's native tag rather than a generic one, which drops Vorbis comments it does not know. Update every place a format stores an edited field: DESCRIPTION and YEAR comments, TXXX comment and year frames, RIFF INFO, AIFF text, ID3v1 and APE. An empty value removes the field.
 - Recognized audio wins over the file name. Text search results need the known artist, or the exact title without one. Never cache the file-name fallback.
-- Tag by copying native audio packets. Preserve unset tags and file permissions, normalize artwork to 1400×1400 JPEG, replace every embedded picture, commit atomically and refuse distinct destination collisions. A target matching the source is atomically replaced. Remove an in-place source only after its renamed output is committed. A failed batch returns nonzero even when earlier files succeeded.
+- Tag by copying native audio packets. Preserve unset tags and file permissions, normalize artwork to 1400×1400 JPEG by default, replace every embedded picture, commit atomically and refuse distinct destination collisions. A target matching the source is atomically replaced. Remove an in-place source only after its renamed output is committed. A failed batch returns nonzero even when earlier files succeeded. Explicitly prepared JPEG and PNG covers keep their dimensions.
 - The default output is each source directory. `--out-dir .` is the process working directory. In-place output ignores `--out-dir`. Dry runs skip artwork reads and all audio writes.
 - `--no-lookup` writes only the given tags, keeps the file name and uses no network. It conflicts with `--source-url`.
 - An omitted `--comment` keeps user text and replaces generated provenance; a given one replaces the comment and an empty one clears it. Preserve a complete release date. `--refresh` replaces cache entries without reading them; `--no-cache` bypasses reads and writes.

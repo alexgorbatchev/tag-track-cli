@@ -45,6 +45,7 @@ pub struct Options {
     pub comment: Option<String>,
     pub source_url: Option<String>,
     pub artwork: Option<String>,
+    pub prepared_artwork: bool,
 }
 impl Options {
     /// The tags an edit writes, as reported to people.
@@ -131,9 +132,13 @@ pub fn user_comment(comment: &str) -> &str {
 }
 
 impl Workflow {
-    /// Encode a cover as a square JPEG. ffmpeg decodes formats the image library
-    /// does not.
-    async fn cover(&self, location: &str, token: &CancellationToken) -> Result<Vec<u8>> {
+    /// Encode a cover as a square JPEG or pass a prepared image to the native tag writer.
+    async fn cover(
+        &self,
+        location: &str,
+        prepared: bool,
+        token: &CancellationToken,
+    ) -> Result<Vec<u8>> {
         let bytes = if location.starts_with("http://") || location.starts_with("https://") {
             self.resolver.artwork(location, token).await?
         } else {
@@ -147,6 +152,15 @@ impl Workflow {
             }
             bytes
         };
+        if prepared {
+            audio_metadata::check_cancel(token)?;
+            if bytes.starts_with(b"\xff\xd8\xff") || bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Ok(bytes);
+            }
+            return Err(Error::Invalid(
+                "prepared artwork must be a JPEG or PNG".into(),
+            ));
+        }
         let blocking = |bytes: Vec<u8>| async move {
             tokio::task::spawn_blocking(move || audio_metadata::tag::square_art(&bytes))
                 .await
@@ -268,7 +282,10 @@ impl Workflow {
             let artwork = if metadata.cover_url.is_empty() {
                 None
             } else {
-                match self.cover(&metadata.cover_url, token).await {
+                match self
+                    .cover(&metadata.cover_url, options.prepared_artwork, token)
+                    .await
+                {
                     Ok(cover) => {
                         reporter
                             .emit(

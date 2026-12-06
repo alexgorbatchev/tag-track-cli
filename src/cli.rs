@@ -67,6 +67,7 @@ fn options(flags: &Flags<'_>, action: Action) -> Options {
         genre: tag("genre"),
         comment: tag("comment"),
         source_url: flags.nonempty("source-url").filter(|_| tags),
+        prepared_artwork: !tags && flags.set("prepared-artwork"),
         artwork: if tags {
             flags.nonempty("artwork")
         } else {

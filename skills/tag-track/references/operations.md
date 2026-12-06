@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-14 10:03
-last_modified: 2026-11-30 12:10
+last_modified: 2026-12-05 18:31
 status: current
 ---
 
@@ -12,7 +12,7 @@ Output is `<Artist> - <Title>.<ext>` with a lowercase extension, video IDs remov
 
 Absent tag values preserve existing tags. A nonempty title, album, artist, genre or date replaces the existing field, and an explicitly empty flag clears it. Custom fields and private frames stay. Without `--comment`, user text stays and is followed by ` | Source: <source-url or local file> | Metadata: <provider> | Tagged: <YYYY-MM-DD>`, replacing earlier generated provenance. Artwork-only editing preserves all other tags. Dates in ID3v2.3 tags cannot hold a month without a day, so MP3, WAV and AIFF store the year of a YYYY-MM date.
 
-Covers become centered square 1400x1400 JPEG and replace every embedded picture; remote and local artwork are bounded to 20 MiB, and FFmpeg decodes formats other than JPEG, PNG and WebP. A requested cover that cannot be read fails the file. A provider's cover that cannot be read is a `WARN:` on stderr.
+Covers become centered square 1400x1400 JPEG by default and replace every embedded picture. `artwork embed --prepared-artwork` embeds a JPEG or PNG without resizing or re-encoding. Both modes bound remote and local artwork to 20 MiB. In standard mode FFmpeg decodes formats other than JPEG, PNG and WebP. A requested cover that cannot be read fails the file. A provider's cover that cannot be read is a `WARN:` on stderr.
 
 A dry run resolves metadata without opening artwork or writing output. A distinct existing target is never overwritten. Output defaults to the source directory; if the generated target matches the source, the source is atomically replaced and keeps its permissions. Use a separate out-dir to retain it. In-place source deletion occurs after atomic output commit.
 

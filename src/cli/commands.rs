@@ -165,11 +165,15 @@ pub fn command(mode: Mode) -> Result<Command> {
             .subcommand(
                 destination(
                     Command::new("embed")
-                        .about("Embed square cover art while preserving existing tags")
+                        .about("Embed cover art while preserving existing tags")
                         .arg(files()),
                 )
                 .arg(value("artwork", "IMAGE", "Image path or HTTP(S) URL").overrides_with("url"))
-                .arg(value("url", "URL", "Same as --artwork").overrides_with("artwork")),
+                .arg(value("url", "URL", "Same as --artwork").overrides_with("artwork"))
+                .arg(flag(
+                    "prepared-artwork",
+                    "Embed a prepared JPEG or PNG at its existing dimensions",
+                )),
             ),
     )
     .subcommand(
