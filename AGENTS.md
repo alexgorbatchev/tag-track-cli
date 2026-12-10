@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-14 10:03
-last_modified: 2026-12-05 18:31
+last_modified: 2026-12-10 10:27
 status: current
 ---
 
@@ -46,4 +46,4 @@ Use stable Rust, Just, FFmpeg/FFprobe 4.4+, cargo-llvm-cov and llvm-tools. Relea
 - Use synthetic audio, local HTTP and isolated caches. Never run self-update against the live executable or the published channel. Isolate `XDG_CACHE_HOME` and `XDG_DATA_HOME` in tests that run the executable. Never make live recognition, cloud or package-install writes during tests.
 - Store temporary fixtures/evidence in `.tmp/`. Keep runtime errors and generated files out of Git. Preserve source MIT attribution and direct dependency licenses.
 - Persist only standing project rules here; update rules in place. Keep task history, progress, assignments and handoffs outside this file.
-- Never publish releases, tags, packages or deployments without explicit user authorization.
+- Standing authorization covers publishing routine `v*` release tags and GitHub releases through `.github/workflows/release.yml` once required checks pass and the tag matches the crate version. Honor explicit user holds, and ask before publishing packages, deployments, or releases outside that workflow.
