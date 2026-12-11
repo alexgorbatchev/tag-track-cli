@@ -84,6 +84,10 @@ impl Config {
                     })
             })
             .transpose()?;
+        std::fs::create_dir_all(&state_dir)
+            .and_then(|()| tempfile::NamedTempFile::new_in(&state_dir))
+            .map_err(|error| Error::Invalid(format!("opening {STATE_DIR}: {error}")))?;
+
         Ok(Some(Self {
             scenario,
             state_dir,
@@ -103,10 +107,6 @@ impl Config {
     }
 
     pub(super) async fn start(&self) -> Result<Server> {
-        std::fs::create_dir_all(&self.state_dir)
-            .and_then(|()| tempfile::NamedTempFile::new_in(&self.state_dir))
-            .map_err(|error| Error::Invalid(format!("opening {STATE_DIR}: {error}")))?;
-
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let base = format!("http://{}", listener.local_addr()?);
         let endpoint = |path: &str| {
