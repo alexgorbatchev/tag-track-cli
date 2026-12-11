@@ -867,6 +867,31 @@ fn fixture_configuration_errors_are_batch_preflight_failures() {
 }
 
 #[test]
+fn fixture_artwork_embed_requires_a_writable_state_directory() {
+    let tmp = temp();
+    let not_a_directory = tmp.path().join("file");
+    std::fs::write(&not_a_directory, b"file").unwrap();
+    let output = fixture_command(tmp.path())
+        .env("TAG_TRACK_FIXTURE", "match")
+        .env("TAG_TRACK_FIXTURE_STATE", &not_a_directory)
+        .args([
+            "--json",
+            "artwork",
+            "embed",
+            "--artwork",
+            "missing.png",
+            "--",
+            "missing.flac",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let error = result["results"][0]["error"].as_str().unwrap();
+    assert!(error.contains("TAG_TRACK_FIXTURE_STATE"), "{error}");
+}
+
+#[test]
 fn fixture_scenarios_use_the_fingerprint_progress_and_native_write_pipeline() {
     use std::time::{Duration, Instant};
 
