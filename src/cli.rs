@@ -1,15 +1,13 @@
 mod cache;
 mod commands;
 mod dependencies;
+mod fixtures;
 mod output;
 use crate::{
     Action, CancellationToken, Error, Options, Result, Workflow, input,
     progress::{EnvelopeReporter, Event},
 };
-use audio_metadata::{
-    metadata::{Endpoints, Resolver},
-    process::Tools,
-};
+use audio_metadata::{metadata::Resolver, process::Tools};
 pub use cache::RunCache;
 use clap::{ArgMatches, parser::ValueSource};
 use cli_command_kit::{Mode, display_message, display_path};
@@ -342,6 +340,13 @@ impl Run<'_> {
     ) -> std::result::Result<(), Failure> {
         let options = options(self.flags, action);
         validate(self.flags, &options).map_err(preflight)?;
+        let fixture = fixtures::Config::from_env().map_err(preflight)?;
+        if let Some(fixture) = &fixture
+            && let Some(artwork) = &options.artwork
+            && !options.dry_run
+        {
+            fixture.validate_artwork(artwork).map_err(preflight)?;
+        }
         let target = progress_target(self.flags).map_err(preflight)?;
         let native = |path: &Path| path.to_str().is_none();
         if target.is_some()
@@ -353,22 +358,41 @@ impl Run<'_> {
             )));
         }
         let tools = self.tools().await?;
-        let cache = RunCache::open(
-            cache_root().map_err(preflight)?,
-            self.flags.set("refresh"),
-            self.flags.set("no-cache"),
+        let server = match (&fixture, action) {
+            (Some(fixture), Action::Update) => Some(fixture.start().await.map_err(preflight)?),
+            _ => None,
+        };
+        let cache = match &fixture {
+            Some(fixture) => RunCache::open(fixture.state_dir.clone(), false, true),
+            None => RunCache::open(
+                cache_root().map_err(preflight)?,
+                self.flags.set("refresh"),
+                self.flags.set("no-cache"),
+            ),
+        };
+        let endpoints = server.as_ref().map(|server| server.endpoints.clone());
+        const USER_AGENT: &str = concat!(
+            "tag-track/",
+            env!("CARGO_PKG_VERSION"),
+            " (https://github.com/alexgorbatchev/tag-track-cli)"
         );
-        let resolver = Resolver::new(
+        let mut resolver = Resolver::new(
             tools,
             cache.cache(),
-            Endpoints::default(),
-            concat!(
-                "tag-track/",
-                env!("CARGO_PKG_VERSION"),
-                " (https://github.com/alexgorbatchev/tag-track-cli)"
-            ),
+            endpoints.unwrap_or_default(),
+            USER_AGENT,
         )
         .map_err(preflight)?;
+        if fixture.is_some() {
+            resolver.http = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(15))
+                .user_agent(USER_AGENT)
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(audio_metadata::Error::from)
+                .map_err(preflight)?;
+        }
         let reporter = match &target {
             Some(target) => Reporter::connect(target, self.token)
                 .await

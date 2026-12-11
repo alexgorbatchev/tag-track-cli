@@ -4,7 +4,7 @@ description: Use when identifying, inspecting or updating audio tags and cover a
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-14 10:03
-  last_modified: 2026-12-16 08:06
+  last_modified: 2026-12-17 07:38
   status: current
 ---
 
@@ -23,6 +23,8 @@ AGENT=1 tag-track artwork embed 'Music/Artist - Song.flac' --artwork cover.png -
 - Inspect existing tags before editing, and preview identification with `--dry-run` before writing.
 - `--no-lookup` changes only the tags given; every other tag, the comment, the cover and the file name stay.
 - Add `--prepared-artwork` when an existing JPEG or PNG should keep its dimensions.
+- For offline provider evaluations, set `TAG_TRACK_FIXTURE` and `TAG_TRACK_FIXTURE_STATE` before launching
+  the CLI or its parent process. See the [provider fixture scenarios and cover server contract](references/operations.md#provider-fixtures).
 - Stdin accepts `DONE: <path>`, `output: <path>` or one plain path per line; a sole `-` file argument
   selects stdin explicitly. Check the exit status after a batch: successful earlier outputs remain when a
   later file fails.
