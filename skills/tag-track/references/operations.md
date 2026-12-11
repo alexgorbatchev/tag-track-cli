@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-14 10:03
-last_modified: 2026-12-05 18:31
+last_modified: 2026-12-11 10:22
 status: current
 ---
 
@@ -17,6 +17,23 @@ Covers become centered square 1400x1400 JPEG by default and replace every embedd
 A dry run resolves metadata without opening artwork or writing output. A distinct existing target is never overwritten. Output defaults to the source directory; if the generated target matches the source, the source is atomically replaced and keeps its permissions. Use a separate out-dir to retain it. In-place source deletion occurs after atomic output commit.
 
 Metadata and artwork cache under `$XDG_CACHE_HOME/tag-track` or the platform cache directory, keyed by audio content. Metadata is cached for seven days, recognition and artwork for thirty days. A cached identity's source ends in ` [cached]`. `--refresh` replaces entries without reading them; `--no-cache` bypasses reads and writes. Managed binaries use `$XDG_DATA_HOME/tag-track/bin` or the platform data directory. A satisfying tool on PATH is used first. Dependency installation uses the supported system package manager. Agent mode, `--json` and nonterminal stdin skip installation prompts; `--auto-install` supplies explicit consent. Installation is followed by verification.
+
+## Provider fixtures
+
+Live providers are the default. For offline evaluation, set `TAG_TRACK_FIXTURE` to one of the values below and `TAG_TRACK_FIXTURE_STATE` to an absolute writable directory. Tag Track creates the directory if needed. Use a fresh directory for each evaluation run and share it across child invocations within that run. The harness owns cleanup. Invalid settings fail update and embed preflight with exit 1. An explicit state directory or cover URL requires a scenario. Tag inspection uses the file alone.
+
+| Scenario | Recognition behavior |
+| --- | --- |
+| `match` | Returns fixture metadata and a cover. |
+| `no-match` | All provider searches miss. The normal filename fallback supplies the identity without a provider cover. |
+| `delayed` | Returns the match after a two-second recognition response delay. The identify phase starts before the delay. |
+| `transient-error-then-success` | Returns HTTP 503 once per state directory, records it atomically in `shazam-failed-once`, then returns the match on the recognition client's normal retry. |
+
+Tag Track computes a real fingerprint and sends it to the loopback recognition endpoint. Fixture processing bypasses the live caches and uses loopback provider responses throughout. Existing progress, JSON, override, dry-run, and tag-writing rules apply. Set `NO_PROXY` to include `127.0.0.1` when an HTTP proxy is configured. Local artwork arguments work as usual. Remote artwork arguments in fixture mode must use the configured fixture cover URL.
+
+The match is **Fixture Artist — Fixture Track**, album **Fixture Album**, genre **Electronic**, date **2020-02-03**, source **Shazam API**. Its raw cover is a 2×2 PNG with every pixel RGB `(37, 99, 191)`, SHA-256 `2f2aa9eb3491f24868db8c2e9ea55d933d3ef343307987cd10ca7e567b2906a2`. The standard writer embeds a 1400×1400 JPEG. Verify the embedded cover dimensions and decoded color with JPEG tolerance.
+
+For standalone runs, Tag Track serves the PNG itself until the child exits. If a caller fetches the cover after a dry run, start a server before launching the caller and set `TAG_TRACK_FIXTURE_COVER_URL` to its `http://127.0.0.1:<port>/<path>` URL. Use an explicit non-default port and a path such as `/cover.png`. The URL must be free of credentials, fragments and Shazam size suffixes (`400x400cc.jpg`, `800x800cc.jpg`). Serve the exact PNG above without redirects and keep the server alive through review, save and verification. Tag Track returns that URL in the match and uses it for its regular artwork download during updates.
 
 ## Output and errors
 

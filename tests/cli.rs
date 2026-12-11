@@ -19,7 +19,10 @@ fn binary() -> Command {
         .env_remove("TAG_TRACK_RUST_RELEASE_BASE_URL")
         .env_remove("TAG_TRACK_RUST_RELEASE_OWNER")
         .env_remove("TAG_TRACK_RUST_RELEASE_REPO")
-        .env_remove("TAG_TRACK_PROGRESS_TARGET");
+        .env_remove("TAG_TRACK_PROGRESS_TARGET")
+        .env_remove("TAG_TRACK_FIXTURE")
+        .env_remove("TAG_TRACK_FIXTURE_STATE")
+        .env_remove("TAG_TRACK_FIXTURE_COVER_URL");
     c
 }
 struct Broken;
@@ -782,4 +785,292 @@ fn shared_cli_commands_expose_completion_and_skill_install() {
     let install = invoke("0", &["help", "skill", "install"]);
     assert!(install.status.success());
     assert!(String::from_utf8(install.stdout).unwrap().contains("<dir>"));
+}
+
+fn fixture_command(dir: &Path) -> Command {
+    let mut command = binary();
+    command
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("NO_PROXY", "127.0.0.1");
+    command
+}
+
+#[test]
+fn fixture_configuration_errors_are_batch_preflight_failures() {
+    let tmp = temp();
+    let directory = tmp.path().to_str().unwrap();
+    let not_a_directory = tmp.path().join("file");
+    std::fs::write(&not_a_directory, b"file").unwrap();
+    for (scenario, state, cover, expected) in [
+        (Some(""), Some(directory), None, "TAG_TRACK_FIXTURE"),
+        (Some("surprise"), Some(directory), None, "TAG_TRACK_FIXTURE"),
+        (Some("match"), None, None, "TAG_TRACK_FIXTURE_STATE"),
+        (
+            Some("match"),
+            Some("relative"),
+            None,
+            "TAG_TRACK_FIXTURE_STATE",
+        ),
+        (None, Some(directory), None, "TAG_TRACK_FIXTURE_STATE"),
+        (
+            Some("match"),
+            not_a_directory.to_str(),
+            None,
+            "TAG_TRACK_FIXTURE_STATE",
+        ),
+        (
+            None,
+            None,
+            Some("http://127.0.0.1:8080/cover.png"),
+            "TAG_TRACK_FIXTURE_COVER_URL",
+        ),
+        (
+            Some("match"),
+            Some(directory),
+            Some("https://example.invalid/cover.png"),
+            "TAG_TRACK_FIXTURE_COVER_URL",
+        ),
+    ] {
+        let mut command = fixture_command(tmp.path());
+        for (name, value) in [
+            ("TAG_TRACK_FIXTURE", scenario),
+            ("TAG_TRACK_FIXTURE_STATE", state),
+            ("TAG_TRACK_FIXTURE_COVER_URL", cover),
+        ] {
+            if let Some(value) = value {
+                command.env(name, value);
+            }
+        }
+        let output = command
+            .args([
+                "--json",
+                "track",
+                "update",
+                "--",
+                "missing.flac",
+                "also-missing.flac",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let results = result["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        for result in results {
+            assert!(
+                result["error"].as_str().unwrap().contains(expected),
+                "{result}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fixture_scenarios_use_the_fingerprint_progress_and_native_write_pipeline() {
+    use std::time::{Duration, Instant};
+
+    let tmp = temp();
+    let source = tmp.path().join("Wrong Artist - Wrong Title.flac");
+    assert!(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anoisesrc=duration=2:seed=37"
+            ])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let update = |scenario: &str, state: &str, dry_run: bool, input: &Path| {
+        let mut command = fixture_command(tmp.path());
+        command
+            .env("TAG_TRACK_FIXTURE", scenario)
+            .env("TAG_TRACK_FIXTURE_STATE", tmp.path().join(state))
+            .args([
+                "--progress-target",
+                "stderr",
+                "--json",
+                "track",
+                "update",
+                "--out-dir",
+            ])
+            .arg(tmp.path().join("tagged"));
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        let started = Instant::now();
+        let output = command.args(["--"]).arg(input).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let events: Vec<serde_json::Value> = String::from_utf8(output.stderr)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.first().unwrap()["type"], "phase_start");
+        assert_eq!(events.last().unwrap()["type"], "complete");
+        for pair in events.windows(2) {
+            assert!(pair[0]["sequence"].as_u64().unwrap() < pair[1]["sequence"].as_u64().unwrap());
+            assert!(pair[0]["percent"].as_f64().unwrap() <= pair[1]["percent"].as_f64().unwrap());
+        }
+        (result["results"][0].clone(), events, started.elapsed())
+    };
+
+    let (matched, events, _) = update("match", "match", false, &source);
+    let metadata = &matched["metadata"];
+    assert_eq!(metadata["artist"], "Fixture Artist");
+    assert_eq!(metadata["title"], "Fixture Track");
+    assert_eq!(metadata["album"], "Fixture Album");
+    assert_eq!(metadata["genre"], "Electronic");
+    assert_eq!(metadata["releaseDate"], "2020-02-03");
+    assert_eq!(metadata["source"], "Shazam API");
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "artwork_downloaded")
+    );
+    let written = matched["output_file"].as_str().unwrap();
+    let inspected = fixture_command(tmp.path())
+        .args(["--json", "track", "inspect", "--", written])
+        .output()
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    let inspection = &result["results"][0]["inspection"];
+    assert_eq!(inspection["title"], "Fixture Track");
+    assert_eq!(inspection["artist"], "Fixture Artist");
+    assert_eq!(inspection["album"], "Fixture Album");
+    assert_eq!(inspection["genre"], "Electronic");
+    assert_eq!(inspection["date"], "2020-02-03");
+    assert_eq!(inspection["artwork_width"], 1400);
+    assert_eq!(inspection["artwork_height"], 1400);
+    let pixel = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-i",
+            written,
+            "-map",
+            "0:v:0",
+            "-vf",
+            "scale=1:1",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-threads",
+            "1",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        pixel.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pixel.stderr)
+    );
+    assert_eq!(pixel.stdout.len(), 3);
+    for (actual, expected) in pixel.stdout.into_iter().zip([37, 99, 191]) {
+        assert!(
+            actual.abs_diff(expected) <= 4,
+            "actual {actual}, expected {expected}"
+        );
+    }
+
+    let (miss, _, _) = update("no-match", "miss", true, &source);
+    assert_eq!(miss["metadata"]["source"], "Filename Fallback");
+    assert_eq!(miss["metadata"]["title"], "Wrong Title");
+    assert!(miss["metadata"]["coverArtUrl"].is_null());
+
+    let (delayed, _, elapsed) = update("delayed", "delay", true, &source);
+    assert_eq!(delayed["metadata"]["source"], "Shazam API");
+    assert!(elapsed >= Duration::from_secs(2));
+
+    for (state, first) in [("retry", true), ("retry", false), ("fresh-retry", true)] {
+        let (retried, _, elapsed) = update("transient-error-then-success", state, true, &source);
+        assert_eq!(retried["metadata"]["source"], "Shazam API");
+        assert!(tmp.path().join(state).join("shazam-failed-once").is_file());
+        if first {
+            assert!(elapsed >= Duration::from_millis(400));
+        }
+    }
+
+    let corrupt = tmp.path().join("No Audio.flac");
+    std::fs::write(&corrupt, b"this is not audio").unwrap();
+    let (result, _, _) = update("match", "invalid-audio", true, &corrupt);
+    assert_eq!(result["metadata"]["source"], "Filename Fallback");
+}
+
+#[tokio::test]
+async fn external_fixture_cover_url_survives_the_lookup_child() {
+    use axum::{Router, http::header, routing::get};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = temp();
+    let source = tmp.path().join("Wrong.flac");
+    assert!(
+        Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=2"])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let requests = Arc::new(AtomicUsize::new(0));
+    let calls = requests.clone();
+    let app = Router::new().route(
+        "/other-cover.png",
+        get(move || async move {
+            calls.fetch_add(1, Ordering::Relaxed);
+            (
+                [(header::CONTENT_TYPE, "image/png")],
+                include_bytes!("../src/cli/fixtures/cover.png").as_slice(),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cover_url = format!("http://{}/other-cover.png", listener.local_addr().unwrap());
+    let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    let mut command = fixture_command(tmp.path());
+    command
+        .env("TAG_TRACK_FIXTURE", "match")
+        .env("TAG_TRACK_FIXTURE_STATE", tmp.path().join("state"))
+        .env("TAG_TRACK_FIXTURE_COVER_URL", &cover_url)
+        .args(["--json", "track", "update", "--dry-run", "--"])
+        .arg(&source);
+    let output = tokio::process::Command::from(command)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["results"][0]["metadata"]["coverArtUrl"], cover_url);
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let cover = client
+        .get(&cover_url)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let cover = image::load_from_memory(&cover).unwrap().into_rgb8();
+    assert_eq!(cover.dimensions(), (2, 2));
+    assert!(cover.pixels().all(|pixel| pixel.0 == [37, 99, 191]));
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+    server.abort();
 }

@@ -4,7 +4,7 @@ description: Use when identifying, inspecting or updating audio tags and cover a
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-14 10:03
-  last_modified: 2026-12-05 18:22
+  last_modified: 2026-12-11 10:22
   status: current
 ---
 
@@ -38,6 +38,8 @@ AGENT=1 tag-track track update --no-lookup --title 'Song (Extended Mix)' 'Music/
 ```
 
 Add `--json` to any command for one structured result on stdout.
+
+For offline provider evaluations, set `TAG_TRACK_FIXTURE` and `TAG_TRACK_FIXTURE_STATE` before launching the CLI or its parent process. See the [provider fixture scenarios and cover server contract](references/operations.md#provider-fixtures).
 
 Embed square artwork while preserving the existing tags:
 
