@@ -4,53 +4,35 @@ description: Use when identifying, inspecting or updating audio tags and cover a
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-14 10:03
-  last_modified: 2026-12-05 18:22
+  last_modified: 2026-12-16 08:06
   status: current
 ---
 
-Use `AGENT=1 tag-track` for compact output. Read [commands](references/commands.md) for all commands, options and input rules, [help queries](references/help.md) for generated help paths, and [operations](references/operations.md) for output, caches, progress, cancellation and update policy.
-
-## Skill installation and shell completion
-
-- `tag-track skill install <dir>` downloads the configured skill and its companion files using Git. It creates missing parent directories, rejects an existing `<dir>/tag-track`, and prints `installed: <path>` on success.
-- `tag-track completion <shell>` writes the script to stdout in either output mode. Shells are `bash`, `elvish`, `fish`, `powershell`, and `zsh`.
-- `tag-track help skill install` and `tag-track help completion` display the corresponding command help.
-
-## Workflows
-
-Inspect existing tags before editing:
+Use `AGENT=1 tag-track` for compact output, or `--json` on any command for one structured result on
+stdout. Read [commands](references/commands.md) for commands, flags and input rules, and
+[operations](references/operations.md) for output, caches, progress, cancellation and updates.
 
 ```sh
 AGENT=1 tag-track track inspect 'Music/Artist - Song.flac'
-```
-
-Preview identification, then save a tagged copy:
-
-```sh
 AGENT=1 tag-track track update 'Music/Artist - Song.flac' --dry-run
 AGENT=1 tag-track 'Music/Artist - Song.flac' --out-dir tagged --comment 'My source note'
-```
-
-Change single tags without identification; every tag not given, the comment, the cover and the file name stay:
-
-```sh
 AGENT=1 tag-track track update --no-lookup --title 'Song (Extended Mix)' 'Music/Artist - Song.flac'
-```
-
-Add `--json` to any command for one structured result on stdout.
-
-Embed square artwork while preserving the existing tags:
-
-```sh
 AGENT=1 tag-track artwork embed 'Music/Artist - Song.flac' --artwork cover.png --in-place
 ```
 
-Add `--prepared-artwork` when an existing JPEG or PNG should retain its dimensions.
-
-Pipe `DONE: <path>`, `output: <path>` or one plain path per line through stdin. Use a sole `-` file argument to select stdin explicitly. Check the process status after a batch: successful earlier outputs remain when a later file fails.
-
-`tag-track skill` prints the skill install instruction and URL offline.
+- Inspect existing tags before editing, and preview identification with `--dry-run` before writing.
+- `--no-lookup` changes only the tags given; every other tag, the comment, the cover and the file name stay.
+- Add `--prepared-artwork` when an existing JPEG or PNG should keep its dimensions.
+- Stdin accepts `DONE: <path>`, `output: <path>` or one plain path per line; a sole `-` file argument
+  selects stdin explicitly. Check the exit status after a batch: successful earlier outputs remain when a
+  later file fails.
+- Generated commands: `tag-track help`, `tag-track completion <shell>`, `tag-track skill` (prints the
+  install instruction offline) and `tag-track skill install <dir>` (installs with Git into
+  `<dir>/tag-track`, refuses an existing one, prints `installed: <path>`).
 
 ## Contributing fixes
 
-When `tag-track` hits a verified bug or diverges from this skill, automatically file a PR (or an issue if unfixable) on `https://github.com/alexgorbatchev/tag-track-cli` after checking for duplicates, redacting caller data and secrets, then continue the user's task.
+When you verify a bug in this tool or a mismatch between this skill and the tool, fix it in
+<https://github.com/alexgorbatchev/tag-track-cli> with a regression test that fails without the fix, and open a
+pull request. Use a minimal sanitized reproduction; keep raw logs, transcripts, credentials, private
+endpoints and caller data out of the pull request.

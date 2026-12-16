@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-14 10:03
-last_modified: 2026-12-05 18:31
+last_modified: 2026-12-16 08:06
 status: current
 ---
 
@@ -19,12 +19,8 @@ status: current
 | `tag-track dependencies install [DEPENDENCY...]` | Install named `ffmpeg`/`ffprobe`, or missing/outdated tools when names are omitted. Aliases `add`, `get`. |
 | `tag-track dependencies update [DEPENDENCY...]` | Update named `ffmpeg`/`ffprobe`, or both when names are omitted. Alias `upgrade`. |
 | `tag-track self upgrade` | Install the latest published release. Alias `update`. |
-| `tag-track skill` | Print the Skills CLI installation command and canonical source skill URL verbatim, offline. |
-| `tag-track help [COMMAND...]` | Print help for an optional command path. |
-| `tag-track track help [COMMAND...]` | Print track command help. |
-| `tag-track artwork help [COMMAND...]` | Print artwork command help. |
-| `tag-track dependencies help [COMMAND...]` | Print dependency command help. |
-| `tag-track self help [COMMAND...]` | Print self command help. |
+| `tag-track skill` | Print the skill install command and URL, offline. |
+| `tag-track help [COMMAND...]` | Print help for an optional command path; every command also accepts `--help`. Help has no side effects. |
 
 `[FILE]...` is a native filesystem path, repeatable. `[DEPENDENCY]...` is repeatable string, accepted values `ffmpeg`, `ffprobe`. `COMMAND` is an optional variadic command path. No files plus nonterminal stdin reads lines until EOF; no paths after parsing prints the command's help, or fails with `--json`. Flags may also precede the command name, values may be empty or start with a hyphen, and the last repetition of a flag wins. `~` and `~/` expand using the platform home directory. Input is bounded to 8 MiB total and 64 KiB per nonempty line, UTF-8. If any result-prefixed paths occur, other log/plain lines are ignored. Empty result lines are ignored.
 

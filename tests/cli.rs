@@ -677,7 +677,6 @@ fn usage_guide_covers_live_commands_and_skill_location() {
     let text = [
         include_str!("../skills/tag-track/SKILL.md"),
         include_str!("../skills/tag-track/references/commands.md"),
-        include_str!("../skills/tag-track/references/help.md"),
         include_str!("../skills/tag-track/references/operations.md"),
     ]
     .join("\n");
