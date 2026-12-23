@@ -1,4 +1,4 @@
-use crate::{Action, Error, Options, Outcome, Result};
+use crate::{Action, Error, Options, Outcome, Result, identify::Lookup};
 use audio_metadata::inspect::Inspection;
 use cli_command_kit::{Mode, display_message, display_path};
 use serde::Serialize;
@@ -58,6 +58,8 @@ struct MetadataResult {
     #[serde(rename = "coverArtUrl", skip_serializing_if = "String::is_empty")]
     cover_art_url: String,
     source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lookup: Option<Lookup>,
     #[serde(rename = "audioSourceUrl", skip_serializing_if = "String::is_empty")]
     audio_source_url: String,
     #[serde(rename = "fetchedAt")]
@@ -167,6 +169,7 @@ impl FileResult {
                 release_date: metadata.release_date,
                 cover_art_url: metadata.cover_url,
                 source: metadata.provider,
+                lookup: outcome.lookup,
                 audio_source_url: metadata.audio_source_url,
                 fetched_at,
             }),

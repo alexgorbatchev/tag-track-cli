@@ -1,6 +1,6 @@
 use crate::{
     CancellationToken, Error, Result,
-    identify::{Hint, identify},
+    identify::{Hint, Identity, Lookup, identify},
     input,
     progress::{EnvelopeReporter, Event, MetadataInfo, ResultInfo},
 };
@@ -70,10 +70,12 @@ pub struct Outcome {
     /// The written file, or where a dry run would write it.
     pub path: PathBuf,
     pub metadata: Metadata,
+    /// How the online lookup ended, when there was one.
+    pub lookup: Option<Lookup>,
     /// The comment supplied or kept; a generated one is not reported.
     pub comment: Option<String>,
     pub dry_run: bool,
-    /// Why the provider's cover was not embedded.
+    /// Why the lookup or the provider's cover is missing.
     pub warning: Option<String>,
 }
 pub struct Workflow {
@@ -228,8 +230,13 @@ impl Workflow {
         };
         reporter.emit(event, token).await?;
         let mut comment = None;
+        let mut lookup = None;
         let mut metadata = match options.action {
-            Action::Update => self.lookup(source, options, token).await?,
+            Action::Update => {
+                let identity = self.lookup(source, options, token).await?;
+                lookup = Some(identity.lookup);
+                identity.metadata
+            }
             Action::Edit | Action::Artwork => {
                 let existing = inspect(&self.resolver.tools, source, token).await.map_err(
                     |error| match error {
@@ -277,7 +284,9 @@ impl Workflow {
         event.metadata = Some(MetadataInfo::from(&metadata));
         reporter.emit(event, token).await?;
         let target = target_path(source, &metadata, options)?;
-        let mut warning = None;
+        let mut warning = (lookup == Some(Lookup::Failed)).then(|| {
+            format!("a metadata service could not answer for {name}; its file name was used")
+        });
         if !options.dry_run {
             let artwork = if metadata.cover_url.is_empty() {
                 None
@@ -329,6 +338,7 @@ impl Workflow {
             source: source.to_owned(),
             path: target,
             metadata,
+            lookup,
             comment,
             dry_run: options.dry_run,
             warning,
@@ -340,7 +350,7 @@ impl Workflow {
         source: &Path,
         options: &Options,
         token: &CancellationToken,
-    ) -> Result<Metadata> {
+    ) -> Result<Identity> {
         let name = source.file_stem().and_then(|v| v.to_str()).ok_or_else(|| {
             Error::Invalid(
                 "track search requires a UTF-8 filename; use --no-lookup or artwork embed for native paths"

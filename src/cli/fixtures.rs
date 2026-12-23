@@ -24,6 +24,7 @@ enum Scenario {
     NoMatch,
     Delayed,
     Transient,
+    Unavailable,
 }
 
 pub(super) struct Config {
@@ -49,9 +50,10 @@ impl Config {
             Some("no-match") => Scenario::NoMatch,
             Some("delayed") => Scenario::Delayed,
             Some("transient-error-then-success") => Scenario::Transient,
+            Some("unavailable") => Scenario::Unavailable,
             _ => {
                 return Err(Error::Invalid(format!(
-                    "{SCENARIO} must be match, no-match, delayed, or transient-error-then-success"
+                    "{SCENARIO} must be match, no-match, delayed, transient-error-then-success, or unavailable"
                 )));
             }
         };
@@ -198,6 +200,7 @@ async fn recognize(State(state): State<Recognition>, Json(body): Json<Value>) ->
     match state.scenario {
         Scenario::Match => {}
         Scenario::NoMatch => return Json(json!({"matches": []})).into_response(),
+        Scenario::Unavailable => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         Scenario::Delayed => tokio::time::sleep(Duration::from_secs(2)).await,
         Scenario::Transient => {
             match OpenOptions::new()

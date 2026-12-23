@@ -23,7 +23,7 @@ use std::{
 use tag_track_cli::{
     Action, CancellationToken, Options, Workflow,
     cli::RunCache,
-    identify::{FILENAME_FALLBACK, Hint, identify},
+    identify::{FILENAME_FALLBACK, Hint, Identity, Lookup, identify},
     progress::{EnvelopeReporter, Event},
     workflow::user_comment,
 };
@@ -178,13 +178,16 @@ async fn recognized_audio_wins_over_a_misleading_file_name() {
     let hint = hint("01 - Intro", "01", "Intro");
     let token = CancellationToken::new();
     let found = identify(&resolver, &path, &hint, &token).await.unwrap();
+    assert_eq!(found.lookup, Lookup::Audio);
+    let found = found.metadata;
     assert_eq!(found.artist, "Boris Brejcha");
     assert_eq!(found.provider, "Shazam API");
     assert_eq!(found.album, "Album");
     assert_eq!(found.release_date, "2020-02-03");
     assert_eq!(found.cover_url, "https://example.invalid/1400x1400bb.jpg");
     let again = identify(&resolver, &path, &hint, &token).await.unwrap();
-    assert_eq!(again.provider, "Shazam API [cached]");
+    assert_eq!(again.metadata.provider, "Shazam API [cached]");
+    assert_eq!(again.lookup, Lookup::Audio);
     assert_eq!(services.requests.load(Ordering::SeqCst), 1);
     services.server.abort();
 }
@@ -213,6 +216,8 @@ async fn text_searches_require_the_artist_or_an_exact_title() {
     )
     .await
     .unwrap();
+    assert_eq!(found.lookup, Lookup::Text);
+    let found = found.metadata;
     assert_eq!(
         (found.artist.as_str(), found.title.as_str()),
         ("Hiroshi Yoshimura", "Silence")
@@ -227,6 +232,9 @@ async fn text_searches_require_the_artist_or_an_exact_title() {
         let found = identify(&resolver, &path, &hint(query, artist, title), &token)
             .await
             .unwrap();
+        // The AcoustID stand-in rejects every request without a reason.
+        assert_eq!(found.lookup, Lookup::Failed);
+        let found = found.metadata;
         assert_eq!(found.provider, FILENAME_FALLBACK, "{query} {artist}");
         assert_eq!(
             (found.artist.as_str(), found.title.as_str()),
@@ -252,7 +260,10 @@ async fn musicbrainz_supplies_missing_covers_and_a_fallback_is_not_cached() {
         let offline = services(json!({"matches":[]}), json!([]), json!([])).await;
         let resolver = offline.resolver(Cache::new(root.clone(), true));
         let found = identify(&resolver, &path, &hint, &token).await.unwrap();
-        assert_eq!(found.provider, FILENAME_FALLBACK, "attempt {attempt}");
+        assert_eq!(
+            found.metadata.provider, FILENAME_FALLBACK,
+            "attempt {attempt}"
+        );
         offline.server.abort();
     }
     for (itunes, provider, album) in [
@@ -262,6 +273,8 @@ async fn musicbrainz_supplies_missing_covers_and_a_fallback_is_not_cached() {
         let services = services(json!({"matches":[]}), itunes, recording.clone()).await;
         let resolver = services.resolver(Cache::new(root.clone(), false));
         let found = identify(&resolver, &path, &hint, &token).await.unwrap();
+        assert_eq!(found.lookup, Lookup::Text);
+        let found = found.metadata;
         assert_eq!(
             (found.provider.as_str(), found.album.as_str()),
             (provider, album)
@@ -324,7 +337,10 @@ fn seed(root: &Path, path: &Path, artist: &str, title: &str) {
         .put(
             "metadata",
             &format!("{key}:{query}:{artist}:{title}"),
-            &metadata,
+            &Identity {
+                metadata,
+                lookup: Lookup::Audio,
+            },
             Duration::from_secs(60),
         )
         .unwrap();
@@ -338,7 +354,10 @@ fn cached_workflow(path: &Path, metadata: &Metadata) -> Workflow {
         .put(
             "metadata",
             &format!("{key}:{query}:{artist}:{title}"),
-            metadata,
+            &Identity {
+                metadata: metadata.clone(),
+                lookup: Lookup::Audio,
+            },
             Duration::from_secs(60),
         )
         .unwrap();

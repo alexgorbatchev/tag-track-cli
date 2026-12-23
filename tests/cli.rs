@@ -387,6 +387,7 @@ fn rendering_handles_modes_and_write_errors() {
                 source: dirs::home_dir().unwrap().join("Music/source.flac"),
                 path: dirs::home_dir().unwrap().join("Music/song.flac"),
                 metadata: metadata.clone(),
+                lookup: None,
                 comment: None,
                 dry_run,
                 warning: None,
@@ -443,13 +444,16 @@ fn native_cli_pipeline_progress_inspection_artwork_and_partial_failure() {
         .put(
             "metadata",
             &key,
-            &audio_metadata::metadata::Metadata {
-                title: "Song".into(),
-                artist: "Artist".into(),
-                album: "Album".into(),
-                release_date: "2021-03-04".into(),
-                provider: "Fixture cache".into(),
-                ..Default::default()
+            &tag_track_cli::identify::Identity {
+                metadata: audio_metadata::metadata::Metadata {
+                    title: "Song".into(),
+                    artist: "Artist".into(),
+                    album: "Album".into(),
+                    release_date: "2021-03-04".into(),
+                    provider: "Fixture cache".into(),
+                    ..Default::default()
+                },
+                lookup: tag_track_cli::identify::Lookup::Audio,
             },
             std::time::Duration::from_secs(60),
         )
@@ -958,6 +962,7 @@ fn fixture_scenarios_use_the_fingerprint_progress_and_native_write_pipeline() {
     assert_eq!(metadata["genre"], "Electronic");
     assert_eq!(metadata["releaseDate"], "2020-02-03");
     assert_eq!(metadata["source"], "Shazam API");
+    assert_eq!(metadata["lookup"], "audio");
     assert!(
         events
             .iter()
@@ -1012,8 +1017,14 @@ fn fixture_scenarios_use_the_fingerprint_progress_and_native_write_pipeline() {
 
     let (miss, _, _) = update("no-match", "miss", true, &source);
     assert_eq!(miss["metadata"]["source"], "Filename Fallback");
+    assert_eq!(miss["metadata"]["lookup"], "no_match");
     assert_eq!(miss["metadata"]["title"], "Wrong Title");
     assert!(miss["metadata"]["coverArtUrl"].is_null());
+
+    // The progress target owns stderr, so the parsed events hold no warning.
+    let (failed, _, _) = update("unavailable", "unavailable", true, &source);
+    assert_eq!(failed["metadata"]["source"], "Filename Fallback");
+    assert_eq!(failed["metadata"]["lookup"], "failed");
 
     let (delayed, _, elapsed) = update("delayed", "delay", true, &source);
     assert_eq!(delayed["metadata"]["source"], "Shazam API");

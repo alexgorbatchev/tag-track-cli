@@ -466,7 +466,9 @@ impl Batch<'_> {
                 .await;
             match processed {
                 Ok(outcome) => {
-                    if let Some(warning) = &outcome.warning {
+                    if self.diagnostics
+                        && let Some(warning) = &outcome.warning
+                    {
                         writeln!(std::io::stderr(), "WARN: {}", display_message(warning))?;
                     }
                     if self.run.verbose() && self.diagnostics {

@@ -10,6 +10,7 @@ use std::{
 };
 use tag_track_cli::{
     Action, CancellationToken, Options, Workflow,
+    identify::{Identity, Lookup},
     input::{files_from_lines, search_name},
 };
 
@@ -54,13 +55,16 @@ fn workflow(path: &Path, cache: Cache) -> Workflow {
         .put(
             "metadata",
             &key,
-            &Metadata {
-                artist: "Artist".into(),
-                title: "Song".into(),
-                album: "Album".into(),
-                release_date: "2020-04-03".into(),
-                provider: "Fixture cache".into(),
-                ..Default::default()
+            &Identity {
+                metadata: Metadata {
+                    artist: "Artist".into(),
+                    title: "Song".into(),
+                    album: "Album".into(),
+                    release_date: "2020-04-03".into(),
+                    provider: "Fixture cache".into(),
+                    ..Default::default()
+                },
+                lookup: Lookup::Audio,
             },
             Duration::from_secs(60),
         )
@@ -436,10 +440,13 @@ async fn metadata_overrides_survive_tags_and_artwork_failures_are_atomic() {
         .put(
             "metadata",
             &key,
-            &Metadata {
-                title: "Original title".into(),
-                artist: "Original artist".into(),
-                ..Default::default()
+            &Identity {
+                metadata: Metadata {
+                    title: "Original title".into(),
+                    artist: "Original artist".into(),
+                    ..Default::default()
+                },
+                lookup: Lookup::Audio,
             },
             Duration::from_secs(60),
         )
