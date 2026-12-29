@@ -48,6 +48,11 @@ JSON and progress paths keep filesystem values; text folds home paths to `~`. Hu
 
 Exit 0 means success/help/version; exit 1 means execution, option, dependency, transport or batch failure; exit 130 means SIGINT/SIGTERM or operation cancellation. Command-line syntax errors use exit 2 and print no JSON. Cancellation stops pending stdin, subprocess and network work and reports the unfinished files. A failure after an output commit can leave that successful output in place; inspect it before retrying.
 
+On the Blood branch, cancellation stops active dependency version probes. A system package manager
+already running finishes under its existing time limit, then the command exits 130 before any further
+probes or installs. Cancelled standalone dependency commands use the JSON error object with an empty
+`results` array and `error: "Cancelled"`. The Blood branch has no published self-upgrade channel.
+
 ## Progress
 
 Target precedence: `--progress-target`, then `--progress-socket`, then `TAG_TRACK_PROGRESS_TARGET`. An absent target emits no events. Targets accept stdout/stdout://, stderr/stderr://, inherited fd://N, unix://PATH or tcp://HOST:PORT. Bare paths starting /, ./ or ../, or ending .sock select Unix sockets; other bare values containing a colon select TCP. Unix sockets and descriptors need Unix. Designated inherited descriptors must not be concurrently written/reconfigured; nonblocking flags are restored after the final writer drops. TCP/Unix connection timeout is ten seconds. Transport errors fail the command and the remaining files. A stdout event target suppresses text results; a `--json` result follows the events. Event paths require UTF-8.

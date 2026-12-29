@@ -156,6 +156,11 @@ priv fn batch(matches: cli.Matches, files: Vec<str>, opts: Settings, mode: cli_c
     let results: Vec<FileResult> = []
     let status = 0u8
     let tools: Option<audio_metadata.Tools> = try { .Some(audio_tools(opts.action, flag(matches, "auto-install"), cancel)?) } catch {
+        Cancelled {} => {
+            status = 130
+            for path in files { results.push(failed(path, "Cancelled")) }
+            .None
+        },
         RunError { message } => {
             status = if cancel.is_cancelled() { 130 } else { 1 }
             let error = if status == 130 { "Cancelled" } else { move message }
@@ -225,21 +230,12 @@ priv fn leaf_command(matches: cli.Matches) -> cli.CmdId {
 priv fn run(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
         std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Signals, std.tasks.Tasks }
-    fails { RunError, std.sys.IoError } {
+    fails { std.sys.IoError } {
     let cmd = leaf_command(matches)
     let name = matches.spec.command_name(cmd)
-    if name == "check" || name == "install" || name == "update" && matches.spec.command_name(cli.chosen(matches, cli.ROOT_CMD)) == "dependencies" {
-        return dependencies(matches, cmd, name)?
-    }
-    if matches.spec.command_name(cli.chosen(matches, cli.ROOT_CMD)) == "self" && name == "upgrade" {
-        fail RunError { message: "The Blood rewrite has no published upgrade channel" }
-    }
-    if name is "track" | "artwork" | "dependencies" | "self" {
-        fail RunError { message: "Supply a subcommand. Run tag-track $name --help for commands." }
-    }
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
-    if std.os.target() is .Windows { return run_files(matches, mode, cmd, name, cancel)? }
+    if std.os.target() is .Windows { return run_command(matches, mode, cmd, name, cancel)? }
     let ready = std.sync.Channel.new<Result<(), std.sys.IoError>>(1)
     defer std.sync.Channel.release(move ready)
     let finished = std.tasks.CancelSource.new()
@@ -251,12 +247,34 @@ priv fn run(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
                 _ => fail std.sys.IoError { kind: .Invalid, path: "signal watcher" },
             }
             started?
-            run_files(matches, mode, cmd, name, cancel)?
+            run_command(matches, mode, cmd, name, cancel)?
         }
         finished.cancel()
         std.tasks.Task.join_ok(move watch)
         result?
     }
+}
+
+priv fn run_command(matches: cli.Matches, mode: cli_command_kit.Mode, cmd: cli.CmdId, name: str,
+    cancel: std.tasks.CancelSource) -> u8
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
+        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let subject = matches.spec.command_name(cli.chosen(matches, cli.ROOT_CMD))
+    if subject == "dependencies" && (name is "check" | "install" | "update") {
+        return try { dependencies(matches, cmd, name, cancel)? } catch {
+            Cancelled {} => error_status(matches, mode, "Cancelled", 130),
+            RunError { message } => error_status(matches, mode, message, 1),
+            _ => ?,
+        }
+    }
+    if subject == "self" && name == "upgrade" {
+        return error_status(matches, mode, "The Blood rewrite has no published upgrade channel", 1)
+    }
+    if name is "track" | "artwork" | "dependencies" | "self" {
+        return error_status(matches, mode, "Supply a subcommand. Run tag-track $name --help for commands.", 1)
+    }
+    run_files(matches, mode, cmd, name, cancel)?
 }
 
 priv fn watch_cancellation(ready: std.sync.Channel<Result<(), std.sys.IoError>>,
@@ -335,7 +353,6 @@ priv fn entry() -> u8
             .Print { response } => response,
             .Domain { matches } => {
                 return try { run(matches, mode)? } catch {
-                    RunError { message } => error_status(matches, mode, message, 1),
                     std.sys.IoError { kind: .BrokenPipe, .. } => 1,
                     std.sys.IoError { kind, .. } => error_status(matches, mode, kind.message(), 1),
                 }

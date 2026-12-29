@@ -93,10 +93,11 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
         worker = pool.submit(server.serve_forever)
         try:
             root = f"http://127.0.0.1:{server.server_port}"
-            env = dict(os.environ,
-                XDG_CACHE_HOME=str(cache), TAG_TRACK_SHAZAM_URL=root + "/recognize",
+            env = dict(PATH=os.environ["PATH"], HOME=str(Path.cwd()),
+                XDG_CACHE_HOME=str(cache), XDG_DATA_HOME=str(Path("data").resolve()), TAG_TRACK_SHAZAM_URL=root + "/recognize",
                 TAG_TRACK_ITUNES_URL=root + "/itunes", TAG_TRACK_MUSICBRAINZ_URL=root + "/recording",
-                TAG_TRACK_COVERS_URL=root, ACOUSTID_CLIENT="", AGENT="1")
+                TAG_TRACK_COVERS_URL=root, TAG_TRACK_ACOUSTID_URL=root + "/acoustid",
+                ACOUSTID_CLIENT="", AGENT="1")
             assert run("--version").strip() == "1.6.0"
             assert "artwork" in run("--help") and "completion" in run("--help")
             assert read_report("deps", "check")["status"] == "success"

@@ -25,19 +25,19 @@ priv fn managed_dir() -> str needs { std.sys.Env } fails { RunError } {
 }
 
 priv fn audio_tools(action: Action, auto_install: bool, cancel: std.tasks.CancelSource) -> audio_metadata.Tools
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { RunError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { RunError, Cancelled } {
     let directory = managed_dir()?
     let tools = audio_metadata.Tools {}
     let names: Vec<str> = if action == .Inspect { ["ffprobe"] } else { ["ffprobe", "ffmpeg"] }
     for name in names {
-        if cancel.is_cancelled() { fail RunError { message: "Cancelled" } }
         let tool = dependency(name)
-        let report = try { cli_deps.verify(tool, directory)? } catch {
+        let report = try { cli_deps.verify(tool, directory, .Some(cancel))? } catch {
+            cli_deps.Error.Cancelled => fail Cancelled {},
             _ => fail RunError { message: "Could not prepare $name. Run tag-track dependencies check." },
         }
-        if cancel.is_cancelled() { fail RunError { message: "Cancelled" } }
         if auto_install && !report.satisfied() {
-            report = try { cli_deps.install(tool, directory, .AllowInstall)? } catch {
+            report = try { cli_deps.install(tool, directory, .AllowInstall, .Some(cancel))? } catch {
+                cli_deps.Error.Cancelled => fail Cancelled {},
                 _ => fail RunError { message: "Could not prepare $name. Run tag-track dependencies check." },
             }
         }
@@ -48,9 +48,9 @@ priv fn audio_tools(action: Action, auto_install: bool, cancel: std.tasks.Cancel
     move tools
 }
 
-priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, action: str) -> u8
+priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, action: str, cancel: std.tasks.CancelSource) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
-    fails { RunError, std.sys.IoError } {
+    fails { RunError, Cancelled, std.sys.IoError } {
     let names = cli.texts(matches, cmd, "operands")
     if names.is_empty() { names.push("ffmpeg"); names.push("ffprobe") }
     for name in names {
@@ -63,13 +63,14 @@ priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, action: str) -> u8
     for name in names {
         let report = try {
             if action == "update" && !updated {
-                let report = cli_deps.update(dependency(name), dir, .AllowInstall)?
+                let report = cli_deps.update(dependency(name), dir, .AllowInstall, .Some(cancel))?
                 updated = true
                 move report
             } else if action == "install" {
-                cli_deps.ensure(dependency(name), dir, .AllowInstall)?
-            } else { cli_deps.verify(dependency(name), dir)? }
+                cli_deps.ensure(dependency(name), dir, .AllowInstall, .Some(cancel))?
+            } else { cli_deps.verify(dependency(name), dir, .Some(cancel))? }
         } catch {
+            cli_deps.Error.Cancelled => fail Cancelled {},
             _ => fail RunError { message: "Could not $action $name" },
         }
         if !report.satisfied() { ok = false }
@@ -84,6 +85,7 @@ priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, action: str) -> u8
             version: report.version.clone(), path: report.path.clone(),
         })
     }
+    if cancel.is_cancelled() { fail Cancelled {} }
     if flag(matches, "json") {
         let report = DependencyReport { status: if ok { "success" } else { "error" }, dependencies: move reports }
         std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n")?
