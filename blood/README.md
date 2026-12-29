@@ -17,6 +17,6 @@ The tagging library handles MP3, M4A, FLAC, Ogg Vorbis, and Opus. Supply regular
 
 Use `--json` for batch results and `--progress-target stderr` for separate NDJSON progress. Progress also supports stdout, Unix sockets, TCP, and inherited file descriptors. `AGENT=1` enables compact text output. Stdin accepts one filename per line, including `DONE:` and `output:` lines emitted by cooperating tools.
 
-Metadata and artwork cache under `XDG_CACHE_HOME/tag-track` or `~/.cache/tag-track`. `--no-cache` disables both caches. `--refresh` refreshes the metadata cache and bypasses cached artwork for the current run.
+Metadata and artwork cache under `XDG_CACHE_HOME/tag-track` or `~/.cache/tag-track`. `--no-cache` disables both caches. `--refresh` fetches fresh metadata and remote artwork and updates the cached entries.
 
 The smoke test uses Python 3, FFmpeg, and a loopback HTTP fixture. It verifies generated audio, recognition responses, and artwork without sending a live provider request. On Unix, interrupting a pending stdin read exits 130. FFmpeg and provider operations use the libraries' existing process limits and timeouts. The rewrite has no published self-update channel.

@@ -182,6 +182,10 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
             assert "Fetched: 2000" not in info["comment"]
             assert info["has_artwork"] and info["is_square_artwork"]
             assert calls == ["/recognize", "/recognize", "/cover.png"], calls
+            from_cache = read_report("artwork", "embed", path, "--url", root + "/cover.png",
+                                     "--out-dir", "art")["results"][0]
+            assert Path(from_cache["output_file"]).is_file(), from_cache
+            assert calls == ["/recognize", "/recognize", "/cover.png"], calls
 
             partial = read_report("track", "inspect", "missing.flac", path, returncode=1)
             assert [result["status"] for result in partial["results"]] == ["error", "success"]
