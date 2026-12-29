@@ -123,7 +123,8 @@ priv fn settings(matches: cli.Matches, command: str) -> Settings needs { std.sys
         opts.source_url = .None
         opts.dry_run = false
     }
-    if !valid_date(opts.date ?? "") { fail RunError { message: "Date must be YYYY, YYYY-MM or YYYY-MM-DD" } }
+    let date = opts.date ?? ""
+    if !valid_date(date) { fail RunError { message: "date ${std.json.encode(date)} must be YYYY, YYYY-MM or YYYY-MM-DD" } }
     move opts
 }
 
@@ -223,7 +224,7 @@ priv fn leaf_command(matches: cli.Matches) -> cli.CmdId {
 priv fn run(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
         std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Signals, std.tasks.Tasks }
-    fails { RunError, Cancelled, std.sys.IoError } {
+    fails { RunError, std.sys.IoError } {
     let cmd = leaf_command(matches)
     let name = matches.spec.command_name(cmd)
     if name == "check" || name == "install" || name == "update" && matches.spec.command_name(cli.chosen(matches, cli.ROOT_CMD)) == "dependencies" {
@@ -235,10 +236,31 @@ priv fn run(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
     if name is "track" | "artwork" | "dependencies" | "self" {
         fail RunError { message: "Supply a subcommand. Run tag-track $name --help for commands." }
     }
-    let files = paths(matches, cmd)?
-    if files.is_empty() { fail RunError { message: "Supply at least one audio file or pipe newline-delimited paths" } }
-    let opts = settings(matches, name)?
-    batch(matches, files, opts, mode)?
+    let files = try { paths(matches, cmd)? } catch {
+        RunError { message } => return file_error_status(matches, mode, [], message, 1)?,
+        Cancelled {} => return file_error_status(matches, mode, [], "Cancelled", 130)?,
+        std.sys.IoError { kind, .. } => return file_error_status(matches, mode, [], kind.message(), 1)?,
+    }
+    if files.is_empty() { return file_error_status(matches, mode, files, "at least one input file is required", 1)? }
+    let opts = try { settings(matches, name)? } catch {
+        RunError { message } => return file_error_status(matches, mode, files, message, 1)?,
+    }
+    try { batch(matches, files, opts, mode)? } catch {
+        RunError { message } => file_error_status(matches, mode, files, message, 1)?,
+        _ => ?,
+    }
+}
+
+priv fn file_error_status(matches: cli.Matches, mode: cli_command_kit.Mode, files: Vec<str>, message: str, status: u8) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !flag(matches, "json") { return error_status(matches, mode, message, status) }
+    let results: Vec<FileResult> = []
+    for path in files { results.push(failed(path, message)) }
+    if results.is_empty() { results.push(failed("", message)) }
+    let report = Batch { status: "error", results: move results }
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}
+")?
+    status
 }
 
 priv fn error_status(matches: cli.Matches, mode: cli_command_kit.Mode, message: str, status: u8) -> u8
@@ -269,7 +291,6 @@ priv fn entry() -> u8
             .Domain { matches } => {
                 return try { run(matches, mode)? } catch {
                     RunError { message } => error_status(matches, mode, message, 1),
-                    Cancelled {} => error_status(matches, mode, "Cancelled", 130),
                     std.sys.IoError { kind: .BrokenPipe, .. } => 1,
                     std.sys.IoError { kind, .. } => error_status(matches, mode, kind.message(), 1),
                 }

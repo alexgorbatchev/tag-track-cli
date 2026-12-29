@@ -186,7 +186,12 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
             partial = read_report("track", "inspect", "missing.flac", path, returncode=1)
             assert [result["status"] for result in partial["results"]] == ["error", "success"]
             assert "Check the path" in partial["results"][0]["error"]
-            assert read_report(path, "--no-lookup", "--date=2024-02-30", returncode=1)["status"] == "error"
+            invalid = read_report(path, "second.flac", "--no-lookup", "--date=2024-02-30", returncode=1)
+            assert invalid == {"status": "error", "results": [
+                {"input_file": str(file), "status": "error",
+                 "error": 'date "2024-02-30" must be YYYY, YYYY-MM or YYYY-MM-DD'}
+                for file in (path, "second.flac")
+            ]}, invalid
 
             p = subprocess.Popen([binary, "--json", "track", "inspect", "-"], env=env, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -194,7 +199,9 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
             p.send_signal(signal.SIGINT)
             # Keep stdin open while checking that the signal wakes the read loop.
             assert p.wait(timeout=4) == 130
-            assert json.load(p.stdout)["error"] == "Cancelled"
+            assert json.load(p.stdout) == {"status": "error", "results": [
+                {"input_file": "", "status": "error", "error": "Cancelled"}
+            ]}
             p.stdin.close()
         finally:
             server.shutdown()
