@@ -1,0 +1,236 @@
+namespace tag_track_cli
+
+priv struct RunError { message: str }
+@derive(Copy)
+priv struct Cancelled {}
+@derive(Copy, Eq)
+priv enum Action { Inspect, Edit, Update, Artwork }
+
+priv struct Settings {
+    action: Action
+    artist: Option<str> = .None
+    title: Option<str> = .None
+    album: Option<str> = .None
+    date: Option<str> = .None
+    genre: Option<str> = .None
+    comment: Option<str> = .None
+    artwork: Option<str> = .None
+    source_url: Option<str> = .None
+    out_dir: Option<str> = .None
+    in_place: bool = false
+    dry_run: bool = false
+    refresh: bool = false
+    no_cache: bool = false
+    prepared_artwork: bool = false
+}
+
+@derive(std.Json)
+priv struct TrackMetadata {
+    title: str
+    artist: str
+    album: str
+    genre: str
+    @std.Json(omit_empty)
+    comment: Option<str>
+    @std.Json(rename: "releaseDate", omit_empty)
+    release_date: str
+    @std.Json(rename: "releaseYear")
+    release_year: str
+    @std.Json(rename: "coverArtUrl", omit_empty)
+    cover_art_url: str
+    source: str
+    @std.Json(omit_empty)
+    lookup: Option<str>
+    @std.Json(rename: "audioSourceUrl", omit_empty)
+    audio_source_url: str
+    @std.Json(rename: "fetchedAt")
+    fetched_at: str
+}
+
+priv fn parent(path: str) -> str {
+    let dir = try { std.path.parent(path)? } catch { std.NotFound => "." }
+    if dir.is_empty() { "." } else { move dir }
+}
+
+priv fn target_path(source: str, metadata: audio_metadata.Metadata, settings: Settings) -> str
+    fails { regex.Refused, RunError } {
+    let dir = if settings.in_place { parent(source) } else { settings.out_dir ?? parent(source) }
+    let leaf = std.path.file_name(source) ?? source.clone()
+    let ext = std.path.extension(leaf) ?? ""
+    if ext.is_empty() { fail RunError { message: "Audio file has no extension" } }
+    if settings.action == .Edit { return std.path.join(dir, leaf) }
+    let label = if metadata.artist.is_empty() { file_stem(leaf) }
+        else { "${metadata.artist} - ${metadata.title}" }
+    std.path.join(dir, "${search_name(label)?}.${std.text.lower(ext)}")
+}
+
+priv fn user_comment(comment: str) -> str fails { regex.Refused } {
+    let generated = regex.Matcher.compile(r"^Source: .* \| Metadata: .* \| (?:Tagged|Fetched): [0-9]{4}-[0-9]{2}-[0-9]{2}$", regex.CompileOptions {})?
+    let start = std.text.rfind(comment, " | Source: ") ?? comment.len()
+    if start < comment.len() && regex.is_match(generated, comment[start + 3..comment.len()]) {
+        return comment[..start].clone()
+    }
+    if regex.is_match(generated, comment) { "" } else { comment.clone() }
+}
+
+priv fn known(value: str, supplied: Option<str>) -> Option<str> {
+    if supplied.is_some() || !value.is_empty() { .Some(value.clone()) } else { .None }
+}
+
+priv fn edits(metadata: audio_metadata.Metadata, settings: Settings, previous: str) -> audio_metadata.TagUpdate
+    fails { regex.Refused } {
+    if settings.action == .Artwork { return audio_metadata.TagUpdate {} }
+    if settings.action == .Edit {
+        return audio_metadata.TagUpdate {
+            title: settings.title.clone(), artist: settings.artist.clone(), album: settings.album.clone(),
+            genre: settings.genre.clone(), date: settings.date.clone(), comment: settings.comment.clone(),
+        }
+    }
+    let comment = if settings.comment is .Some(explicit) { explicit.clone() } else {
+        let saved = user_comment(previous)?
+        let origin = if metadata.audio_source_url.is_empty() { "local file" } else { metadata.audio_source_url.clone() }
+        let day = metadata.fetched_at[..10]
+        let provenance = "Source: $origin | Metadata: ${metadata.provider} | Tagged: $day"
+        if saved.is_empty() { move provenance } else { "$saved | $provenance" }
+    }
+    audio_metadata.TagUpdate {
+        title: known(metadata.title, settings.title), artist: known(metadata.artist, settings.artist),
+        album: known(metadata.album, settings.album), genre: known(metadata.genre, settings.genre),
+        date: known(metadata.release_date, settings.date), comment: .Some(move comment),
+    }
+}
+
+priv fn artwork_bytes(resolver: audio_metadata.Resolver, location: str, token: audio_metadata.CancellationToken) -> Vec<u8>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { audio_metadata.Error, std.sys.IoError, RunError } {
+    if location.starts_with("https://") || location.starts_with("http://") {
+        return resolver.artwork(location, token)?
+    }
+    let info = std.sys.Fs.lstat(location)?
+    let maximum = 20 * 1024 * 1024u64
+    if info.kind != .File || info.len > maximum { fail RunError { message: "Cover must be a regular image file of at most 20 MiB" } }
+    let file = std.sys.Fs.open(location, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    if std.sys.Fs.stat_fd(file)?.kind != .File { fail RunError { message: "Cover must be a regular image file" } }
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, 0, maximum + 1, mut bytes)?
+    if bytes.len() > maximum { fail RunError { message: "Cover exceeds 20 MiB" } }
+    bytes.view_of().to_vec()
+}
+
+priv fn apply_overrides(mut metadata: audio_metadata.Metadata, settings: Settings) {
+    if settings.title is .Some(value) { metadata.title = value.clone() }
+    if settings.artist is .Some(value) { metadata.artist = value.clone() }
+    if settings.album is .Some(value) { metadata.album = value.clone() }
+    if settings.genre is .Some(value) { metadata.genre = value.clone() }
+    if settings.date is .Some(value) { metadata.release_date = value.clone() }
+    if settings.artwork is .Some(value) { metadata.cover_url = value.clone() }
+    if settings.source_url is .Some(value) { metadata.audio_source_url = value.clone() }
+}
+
+priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settings, mut progress: Progress) -> FileResult
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Process, std.sys.Fs, std.sys.Clock,
+        std.sys.Random, std.sys.Env, std.tasks.Tasks, std.sys.Stdio }
+    fails { audio_metadata.Error, std.sys.IoError, regex.Refused, RunError } {
+    let token = audio_metadata.CancellationToken {}
+    let source_info = try { std.sys.Fs.lstat(source)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail RunError { message: "Audio file not found. Check the path." },
+        _ => ?,
+    }
+    if source_info.kind != .File { fail RunError { message: "Audio source must be a regular file" } }
+    if settings.action == .Inspect {
+        emit(mut progress, Event { kind: "phase_start", phase: "inspect" })?
+        let info = audio_metadata.inspect(resolver.tools, source, token)?
+        emit(mut progress, Event { kind: "complete", phase: "complete", result: .Some(EventResult {
+            path: source.clone(), status: "ok", title: info.title.clone(), artist: info.artist.clone(),
+        }) })?
+        return inspected(info)
+    }
+
+    let message = if settings.action == .Update { "Identifying track metadata" } else { "Reading existing tags" }
+    emit(mut progress, Event { kind: "phase_start", phase: "identify", message: "$message for $source" })?
+    let info = audio_metadata.inspect(resolver.tools, source, token)?
+    let (metadata, lookup, comment): (audio_metadata.Metadata, Option<str>, Option<str>) = if settings.action == .Update {
+        let identity = identify(resolver, source, settings, token)?
+        (identity.metadata.clone(), .Some(identity.lookup.clone()), settings.comment.clone())
+    } else {
+        (audio_metadata.Metadata {
+            title: info.title.clone(), artist: info.artist.clone(), album: info.album.clone(), genre: info.genre.clone(),
+            release_date: info.date.clone(), fetched_at: "0001-01-01T00:00:00Z",
+            provider: if settings.action == .Edit { "Existing Tags" } else { "Direct Artwork" },
+        }, .None, .Some((settings.comment ?? info.comment).clone()))
+    }
+    apply_overrides(mut metadata, settings)
+    if settings.action == .Update { metadata.fetched_at = std.time.format_rfc3339(std.sys.Clock.wall()) }
+    let year = metadata.release_year()
+    emit(mut progress, Event { kind: "metadata_found", phase: "identify", metadata: .Some(EventMetadata {
+        title: metadata.title.clone(), artist: metadata.artist.clone(), album: metadata.album.clone(),
+        genre: metadata.genre.clone(), release_date: metadata.release_date.clone(), release_year: year.clone(),
+        cover_art_url: metadata.cover_url.clone(), source: metadata.provider.clone(),
+    }) })?
+    let target = target_path(source, metadata, settings)?
+    let warning = if lookup is .Some("failed") { "A metadata service could not answer for $source. Used its file name." } else { "" }
+    if !settings.dry_run {
+        let update = edits(metadata, settings, info.comment)?
+        if !metadata.cover_url.is_empty() {
+            let artwork_resolver = resolver.clone()
+            if settings.refresh { artwork_resolver.cache = audio_metadata.Cache {} }
+            update.artwork = try {
+                .Some(artwork_bytes(artwork_resolver, metadata.cover_url, token)?)
+            } catch {
+                audio_metadata.Error.Cancelled => fail audio_metadata.Error.Cancelled,
+                error => {
+                    if settings.artwork.is_some() { fail error }
+                    warning = "Could not load cover from ${metadata.cover_url}"
+                    .None
+                },
+            }
+            if update.artwork.is_some() { emit(mut progress, Event { kind: "artwork_downloaded", phase: "artwork" })? }
+        }
+        update.prepared_artwork = settings.prepared_artwork
+        update.replace_all_artwork = settings.action == .Artwork
+        let _ = save(source, target, source_info, resolver.tools, settings, update, token)?
+        emit(mut progress, Event { kind: "tagged", phase: "tag" })?
+    }
+    emit(mut progress, Event { kind: "complete", phase: "complete", result: .Some(EventResult {
+        path: target.clone(), status: if settings.dry_run { "dry_run" } else { "ok" },
+        title: metadata.title.clone(), artist: metadata.artist.clone(), album: metadata.album.clone(),
+        release_year: year.clone(), source: metadata.provider.clone(),
+    }) })?
+    if !warning.is_empty() { std.sys.Stdio.eprintln(warning) }
+    FileResult {
+        input_file: source.clone(), status: "success", dry_run: if settings.dry_run { .Some(true) } else { .None },
+        output_file: if settings.dry_run { .None } else { .Some(target.clone()) },
+        metadata: .Some(TrackMetadata {
+            title: metadata.title.clone(), artist: metadata.artist.clone(), album: metadata.album.clone(),
+            genre: metadata.genre.clone(), comment: move comment, release_date: metadata.release_date.clone(),
+            release_year: move year, cover_art_url: metadata.cover_url.clone(), source: metadata.provider.clone(),
+            lookup: move lookup, audio_source_url: metadata.audio_source_url.clone(), fetched_at: metadata.fetched_at.clone(),
+        }),
+    }
+}
+
+priv fn save(source: str, target: str, original: std.sys.Stat, tools: audio_metadata.Tools, settings: Settings,
+    update: audio_metadata.TagUpdate, token: audio_metadata.CancellationToken) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Env }
+    fails { audio_metadata.Error, std.sys.IoError, RunError } {
+    let source_path = std.sys.Fs.resolve(source)?
+    let dest_parent = std.sys.Fs.resolve(parent(target))?
+    let dest = std.path.join(dest_parent, std.path.file_name(target) ?? target.clone())
+    if std.sys.Fs.lstat(source_path)? != original {
+        fail RunError { message: "Source changed during tagging: $source" }
+    }
+    let _ = audio_metadata.write(tools, source_path, dest, update, token)?
+    if settings.in_place && source_path != dest {
+        try {
+            if std.sys.Fs.lstat(source_path)?.file_id() != original.file_id() {
+                fail RunError { message: "Tagged copy retained at $target. Source changed during tagging." }
+            }
+            std.sys.Fs.remove(source_path)?
+        } catch {
+            std.sys.IoError { kind, .. } => fail RunError { message: "Tagged copy retained at $target. Could not remove the source: ${kind.message()}" },
+            _ => ?,
+        }
+    }
+    target.clone()
+}

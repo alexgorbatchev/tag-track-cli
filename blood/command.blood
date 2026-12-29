@@ -1,0 +1,79 @@
+namespace tag_track_cli
+
+priv fn toggle(mut spec: cli.Spec, name: str, short: str, help: str) {
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, name.clone(), .Toggle, cli.Attrs {
+        role: .Flag { short: short.clone() }, help: help.clone(),
+    })
+}
+
+priv fn operands(mut spec: cli.Spec, cmd: cli.CmdId, value: str, help: str) {
+    let _ = cli.arg(mut spec, cmd, "operands", .Many, cli.Attrs {
+        role: .Positional { value_name: value.clone() }, help: help.clone(),
+        opts: cli.ArgOptions { allow_non_letter_hyphens: true },
+    })
+}
+
+priv fn app() -> cli_command_kit.App fails { cli_command_kit.SetupError } {
+    let spec = cli.with_version(cli.root("tag-track", "Inspect, identify, and tag audio without transcoding"), "1.6.0")
+    let _ = cli.default_sub(mut spec, cli.ROOT_CMD, "")
+    let track = cli.sub(mut spec, cli.ROOT_CMD, "track", "Inspect and update audio tracks")
+    let update = cli.sub(mut spec, track, "update", "Identify and update tags and cover art")
+    let inspect = cli.sub(mut spec, track, "inspect", "Read existing audio tags and cover dimensions")
+    let artwork = cli.sub(mut spec, cli.ROOT_CMD, "artwork", "Manage cover art")
+    let embed = cli.sub(mut spec, artwork, "embed", "Embed cover art while preserving existing tags")
+    let dependencies = cli.sub_aliased(mut spec, cli.ROOT_CMD, "dependencies", ["deps"], "Manage required audio tools")
+    let _ = cli.sub(mut spec, dependencies, "check", "Verify FFmpeg and FFprobe versions")
+    let install = cli.sub_aliased(mut spec, dependencies, "install", ["add", "get"], "Install named or missing tools")
+    let upgrade = cli.sub_aliased(mut spec, dependencies, "update", ["upgrade"], "Update named or all tools")
+    let self_cmd = cli.sub(mut spec, cli.ROOT_CMD, "self", "Manage this executable")
+    let _ = cli.sub_aliased(mut spec, self_cmd, "upgrade", ["update"], "Install the latest published release")
+    for cmd in [cli.ROOT_CMD, update, inspect, embed] {
+        operands(mut spec, cmd, "FILE", "Audio paths, or - to read newline-delimited paths from stdin")
+    }
+    for cmd in [install, upgrade] {
+        operands(mut spec, cmd, "DEPENDENCY", "FFmpeg or FFprobe")
+    }
+    for (name, short, help) in [
+        ("json", "", "Output structured results as JSON"),
+        ("verbose", "v", "Show detailed progress"),
+        ("in-place", "i", "Update files in their own directory and remove a renamed source"),
+        ("dry-run", "", "Preview metadata without modifying audio files"),
+        ("no-lookup", "", "Write only the given tags and keep the file name"),
+        ("no-cache", "", "Disable metadata and artwork caching"),
+        ("refresh", "", "Fetch fresh metadata and artwork and update the metadata cache"),
+        ("prepared-artwork", "", "Embed a prepared JPEG or PNG at its existing dimensions"),
+        ("auto-install", "", "Install missing tools without prompting"),
+    ] { toggle(mut spec, name, short, help) }
+    for (name, short, value, help) in [
+        ("out-dir", "o", "DIRECTORY", "Save tagged copies here. Defaults to each source directory"),
+        ("artist", "", "VALUE", "Override artist"),
+        ("title", "", "VALUE", "Override track title"),
+        ("album", "", "VALUE", "Override album"),
+        ("date", "", "YYYY[-MM[-DD]]", "Override release date"),
+        ("genre", "", "VALUE", "Override genre"),
+        ("comment", "", "VALUE", "Set the user comment. An empty value clears it"),
+        ("source-url", "", "URL", "Record this source in provenance"),
+        ("artwork", "", "IMAGE", "Embed artwork from an image path or HTTP(S) URL"),
+        ("progress-target", "", "URI", "Stream NDJSON to stdout, stderr, fd://, unix:// or tcp://"),
+        ("progress-socket", "", "PATH", "Alternative progress destination"),
+        ("job-id", "", "ID", "Job ID for progress events"),
+    ] {
+        let _ = cli.arg(mut spec, cli.ROOT_CMD, name.clone(), .Maybe, cli.Attrs {
+            role: .Option {
+                short: short.clone(), value_name: value.clone(), last_wins: true,
+                aliases: if name == "artwork" { ["url", "cover"] } else { [] },
+            },
+            help: help.clone(),
+        })
+    }
+    cli_command_kit.setup(move spec, cli_command_kit.Options {
+        skill: .Some(cli_command_kit.SkillSource { repository: "alexgorbatchev/tag-track-cli", branch: "main" }),
+    })?
+}
+
+priv fn value(matches: cli.Matches, name: str) -> Option<str> {
+    let values = cli.texts(matches, cli.ROOT_CMD, name)
+    if values.is_empty() { .None } else { values.get_cloned(values.len() - 1) }
+}
+
+priv fn flag(matches: cli.Matches, name: str) -> bool { (value(matches, name) ?? "") == "true" }

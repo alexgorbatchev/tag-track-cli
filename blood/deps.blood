@@ -1,0 +1,90 @@
+namespace tag_track_cli
+
+@derive(std.Json)
+priv struct ToolReport {
+    name: str
+    status: str
+    minimum: str
+    @std.Json(omit_empty)
+    version: Option<str>
+    @std.Json(omit_empty)
+    path: Option<str>
+}
+
+@derive(std.Json)
+priv struct DependencyReport { status: str, dependencies: Vec<ToolReport> }
+
+priv fn dependency(name: str) -> cli_deps.Dependency {
+    cli_deps.Dependency { name: name.clone(), minimum: "4.4", version_args: ["-version"], installer: .Package { name: "ffmpeg" } }
+}
+
+priv fn managed_dir() -> str needs { std.sys.Env } fails { RunError } {
+    try { cli_deps.managed_bin_dir("tag-track")? } catch {
+        _ => fail RunError { message: "Could not resolve the tag-track dependency directory" },
+    }
+}
+
+priv fn audio_tools(action: Action, auto_install: bool) -> audio_metadata.Tools
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { RunError } {
+    let directory = managed_dir()?
+    let permission = if auto_install { cli_deps.InstallPermission.AllowInstall } else { cli_deps.InstallPermission.CheckOnly }
+    let tools = audio_metadata.Tools {}
+    let names: Vec<str> = if action == .Inspect { ["ffprobe"] } else { ["ffprobe", "ffmpeg"] }
+    for name in names {
+        let report = try { cli_deps.ensure(dependency(name), directory, permission)? } catch {
+            _ => fail RunError { message: "Could not prepare $name. Run tag-track dependencies check." },
+        }
+        if !report.satisfied() { fail RunError { message: "$name 4.4 or newer is required. Run tag-track dependencies install." } }
+        if name == "ffprobe" { tools.ffprobe = report.path ?? name.clone() }
+        else { tools.ffmpeg = report.path ?? name.clone() }
+    }
+    move tools
+}
+
+priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, action: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { RunError, std.sys.IoError } {
+    let names = cli.texts(matches, cmd, "operands")
+    if names.is_empty() { names.push("ffmpeg"); names.push("ffprobe") }
+    for name in names {
+        if !(name is "ffmpeg" | "ffprobe") { fail RunError { message: "Unknown dependency $name. Choose ffmpeg or ffprobe." } }
+    }
+    let dir = managed_dir()?
+    let reports: Vec<ToolReport> = []
+    let ok = true
+    let updated = false
+    for name in names {
+        let report = try {
+            if action == "update" && !updated {
+                let report = cli_deps.update(dependency(name), dir, .AllowInstall)?
+                updated = true
+                move report
+            } else if action == "install" {
+                cli_deps.ensure(dependency(name), dir, .AllowInstall)?
+            } else { cli_deps.verify(dependency(name), dir)? }
+        } catch {
+            _ => fail RunError { message: "Could not $action $name" },
+        }
+        if !report.satisfied() { ok = false }
+        let state = match report.status {
+            .Missing => "missing",
+            .Unreadable => "unreadable",
+            .Outdated => "outdated",
+            .Ready => "ready",
+        }
+        reports.push(ToolReport {
+            name: name.clone(), status: state, minimum: report.minimum.clone(),
+            version: report.version.clone(), path: report.path.clone(),
+        })
+    }
+    if flag(matches, "json") {
+        let report = DependencyReport { status: if ok { "success" } else { "error" }, dependencies: move reports }
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n")?
+    } else {
+        for report in reports {
+            let line = "${report.name}: ${report.status} ${report.version ?? ""}"
+            std.sys.Stdio.write_out_no_sigpipe("${line.trim_end()}\n")?
+        }
+    }
+    if ok { 0 } else { 1 }
+}

@@ -1,0 +1,281 @@
+namespace tag_track_cli
+
+priv fn expand_home(path: str) -> str needs { std.sys.Env } {
+    if path == "~" || path.starts_with("~/") {
+        let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""
+        if !home.is_empty() {
+            if path == "~" { return move home }
+            return std.path.join(home, path[2..path.len()].clone())
+        }
+    }
+    path.clone()
+}
+
+priv fn paths_from_text(text: str) -> Vec<str> needs { std.sys.Env } fails { RunError } {
+    let plain: Vec<str> = []
+    let results: Vec<str> = []
+    for line in text.split("\n") {
+        let path = line.trim()
+        if path.len() > 65536 { fail RunError { message: "Input path line exceeds 64 KiB" } }
+        if path.is_empty() || path == "DONE:" || path == "output:" { continue }
+        if path.starts_with("DONE: ") || path.starts_with("output: ") {
+            let at = if path.starts_with("DONE: ") { 6u64 } else { 8u64 }
+            let extracted = path[at..path.len()].trim()
+            if !extracted.is_empty() { results.push(expand_home(extracted)) }
+        } else { plain.push(expand_home(path)) }
+    }
+    if results.is_empty() { move plain } else { move results }
+}
+
+priv fn close_watcher(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } {
+    try { std.sys.Signals.close(move watcher)? } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln(kind.message()),
+    }
+}
+
+priv fn stdin_paths() -> Vec<str> needs { std.sys.Env, std.sys.Signals, std.sys.Stdio, std.os.Libc }
+    fails { RunError, Cancelled, std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let limit = 8 * 1024 * 1024u64
+    if std.os.target() is .Windows {
+        while std.sys.Stdio.read_in_max(mut bytes, limit + 1 - bytes.len())? > 0 {
+            if bytes.len() > limit { fail RunError { message: "Stdin paths exceed 8 MiB" } }
+        }
+    } else {
+        let watcher = std.sys.Signals.open([.Int, .Term])?
+        defer close_watcher(move watcher)
+        while true {
+            if std.sys.Signals.try_recv(watcher)?.is_some() { fail Cancelled {} }
+            let size = try {
+                std.sys.read_fd_within(0, "stdin", mut bytes, 25000000, false)?
+            } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue,
+                _ => ?,
+            }
+            if size == 0 { break }
+            if bytes.len() > limit { fail RunError { message: "Stdin paths exceed 8 MiB" } }
+        }
+    }
+    let text = try { std.text.from_utf8_slice(bytes.view_of())? } catch {
+        std.Malformed { .. } => fail RunError { message: "Stdin paths must be valid UTF-8" },
+    }
+    paths_from_text(text)?
+}
+
+priv fn paths(matches: cli.Matches, command: cli.CmdId) -> Vec<str>
+    needs { std.sys.Env, std.sys.Signals, std.sys.Stdio, std.os.Libc }
+    fails { RunError, Cancelled, std.sys.IoError } {
+    let files = cli.texts(matches, command, "operands")
+    if files.is_empty() && !std.sys.Stdio.is_tty(0) { return stdin_paths()? }
+    let loaded = false
+    let paths: Vec<str> = []
+    for path in files {
+        if path == "-" {
+            if !loaded {
+                loaded = true
+                let piped = stdin_paths()?
+                for name in piped { paths.push(name.clone()) }
+            }
+        } else { paths.push(expand_home(path)) }
+    }
+    move paths
+}
+
+priv fn valid_date(date: str) -> bool {
+    if date.is_empty() { return true }
+    let full = match date.len() {
+        4 => "$date-01-01",
+        7 => "$date-01",
+        10 => date.clone(),
+        _ => return false,
+    }
+    try { let _ = std.time.parse_rfc3339("${full}T00:00:00Z")?; true } catch { std.Malformed { .. } => false }
+}
+
+priv fn settings(matches: cli.Matches, command: str) -> Settings needs { std.sys.Env } fails { RunError } {
+    let action: Action = if command == "inspect" { .Inspect }
+        else if command == "embed" { .Artwork }
+        else if flag(matches, "no-lookup") { .Edit }
+        else { .Update }
+    let cover = value(matches, "artwork") ?? ""
+    let opts = Settings {
+        action, artist: value(matches, "artist"), title: value(matches, "title"), album: value(matches, "album"),
+        date: value(matches, "date"), genre: value(matches, "genre"), comment: value(matches, "comment"),
+        artwork: if cover.is_empty() { .None } else { .Some(expand_home(cover)) },
+        source_url: value(matches, "source-url"), out_dir: if value(matches, "out-dir") is .Some(dir) && !dir.is_empty() { .Some(expand_home(dir)) } else { .None },
+        in_place: flag(matches, "in-place"), dry_run: flag(matches, "dry-run"), refresh: flag(matches, "refresh"),
+        no_cache: flag(matches, "no-cache"), prepared_artwork: flag(matches, "prepared-artwork"),
+    }
+    if opts.action == .Edit && opts.source_url.is_some() {
+        fail RunError { message: "--source-url requires online metadata lookup" }
+    }
+    if opts.action == .Artwork && opts.artwork.is_none() { fail RunError { message: "Provide --artwork or --url" } }
+    if opts.prepared_artwork && opts.action != .Artwork {
+        fail RunError { message: "Use --prepared-artwork with artwork embed" }
+    }
+    if opts.action == .Artwork {
+        opts.title = .None
+        opts.artist = .None
+        opts.album = .None
+        opts.genre = .None
+        opts.comment = .None
+        opts.date = .None
+        opts.source_url = .None
+        opts.dry_run = false
+    }
+    if !valid_date(opts.date ?? "") { fail RunError { message: "Date must be YYYY, YYYY-MM or YYYY-MM-DD" } }
+    move opts
+}
+
+priv fn resolver(tools: audio_metadata.Tools, opts: Settings) -> audio_metadata.Resolver needs { std.sys.Env } {
+    let endpoints = audio_metadata.Endpoints {}
+    if std.sys.Env.var("TAG_TRACK_ITUNES_URL") is .Some(url) { endpoints.itunes = url.clone() }
+    if std.sys.Env.var("TAG_TRACK_MUSICBRAINZ_URL") is .Some(url) { endpoints.musicbrainz = url.clone() }
+    if std.sys.Env.var("TAG_TRACK_COVERS_URL") is .Some(url) { endpoints.covers = url.clone() }
+    if std.sys.Env.var("TAG_TRACK_ACOUSTID_URL") is .Some(url) { endpoints.acoustid = url.clone() }
+    endpoints.shazam_recognition = std.sys.Env.var("TAG_TRACK_SHAZAM_URL")
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? (if home.is_empty() { "" } else { std.path.join(home, ".cache") })
+    audio_metadata.Resolver {
+        tools: tools.clone(), endpoints: move endpoints, user_agent: "tag-track/1.6.0 (Blood)",
+        acoustid_client: std.sys.Env.var("ACOUSTID_CLIENT") ?? "",
+        cache: audio_metadata.Cache { root: if opts.no_cache || cache.is_empty() { "" } else { std.path.join(cache, "tag-track") } },
+    }
+}
+
+priv fn failed(path: str, message: str) -> FileResult {
+    FileResult { input_file: path.clone(), status: "error", error: .Some(message.clone()) }
+}
+
+priv fn batch(matches: cli.Matches, files: Vec<str>, opts: Settings, mode: cli_command_kit.Mode) -> u8
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
+        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.tasks.Tasks }
+    fails { RunError, std.sys.IoError } {
+    let progress = open_progress(matches, files.len())?
+    let stdout = progress.stdout
+    let results: Vec<FileResult> = []
+    let status = 0u8
+    let tools: Option<audio_metadata.Tools> = try { .Some(audio_tools(opts.action, flag(matches, "auto-install"))?) } catch {
+        RunError { message } => {
+            for path in files { results.push(failed(path, message)) }
+            status = 1
+            .None
+        },
+    }
+    if tools is .Some(tools) {
+        let providers = resolver(tools, opts)
+        for path in files {
+            progress.step += 1
+            if flag(matches, "verbose") {
+                let operation = if opts.dry_run { "Previewing" } else if opts.action == .Inspect { "Inspecting" } else { "Tagging" }
+                std.sys.Stdio.eprintln("$operation ${terminal(path)}")
+            }
+            let result = try {
+                process(path, providers, opts, mut progress)?
+            } catch {
+                audio_metadata.Error.Cancelled => {
+                    status = 130
+                    failed(path, "Cancelled")
+                },
+                audio_metadata.Error.Collision { path: target } => failed(path, "Destination already exists: $target"),
+                audio_metadata.Error.Invalid { message } | audio_metadata.Error.Tool { message } |
+                    audio_metadata.Error.Provider { message } | RunError { message } => failed(path, message),
+                audio_metadata.Error.NoMatch => failed(path, "No metadata found"),
+                std.sys.IoError { kind, .. } => failed(path, kind.message()),
+                regex.Refused { why, .. } => failed(path, "Could not parse track name or comment: $why"),
+            }
+            if result.error is .Some(message) {
+                if status == 0 { status = 1 }
+                try {
+                    emit(mut progress, Event { kind: "error", phase: "error", error: message.clone(),
+                        result: .Some(EventResult { path: path.clone(), status: "error" }) })?
+                } catch { RunError { message } => std.sys.Stdio.eprintln(terminal(message)) }
+            }
+            results.push(move result)
+            if status == 130 { break }
+        }
+    }
+    if !dispose_progress(move progress) && status == 0 { status = 1 }
+    if flag(matches, "json") {
+        let state = if status == 0 { "success" } else { "error" }
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(Batch { status: state, results: move results })}\n")?
+    } else {
+        for result in results {
+            if result.error is .Some(message) {
+                let detail = "${terminal(result.input_file)}: ${terminal(message)}"
+                std.sys.Stdio.eprintln(cli_command_kit.failure(mode, detail).text.trim_end())
+            } else {
+                let text = render(result, opts.action, mode)
+                if stdout { std.sys.Stdio.write_err_bytes_no_sigpipe(text)? }
+                else { std.sys.Stdio.write_out_no_sigpipe(text)? }
+            }
+        }
+    }
+    status
+}
+
+priv fn leaf_command(matches: cli.Matches) -> cli.CmdId {
+    let parent = cli.chosen(matches, cli.ROOT_CMD)
+    if parent == cli.ROOT_CMD || matches.spec.command_name(parent).is_empty() { return cli.ROOT_CMD }
+    cli.chosen(matches, parent)
+}
+
+priv fn run(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
+        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Signals, std.tasks.Tasks }
+    fails { RunError, Cancelled, std.sys.IoError } {
+    let cmd = leaf_command(matches)
+    let name = matches.spec.command_name(cmd)
+    if name == "check" || name == "install" || name == "update" && matches.spec.command_name(cli.chosen(matches, cli.ROOT_CMD)) == "dependencies" {
+        return dependencies(matches, cmd, name)?
+    }
+    if matches.spec.command_name(cli.chosen(matches, cli.ROOT_CMD)) == "self" && name == "upgrade" {
+        fail RunError { message: "The Blood rewrite has no published upgrade channel" }
+    }
+    if name is "track" | "artwork" | "dependencies" | "self" {
+        fail RunError { message: "Supply a subcommand. Run tag-track $name --help for commands." }
+    }
+    let files = paths(matches, cmd)?
+    if files.is_empty() { fail RunError { message: "Supply at least one audio file or pipe newline-delimited paths" } }
+    let opts = settings(matches, name)?
+    batch(matches, files, opts, mode)?
+}
+
+priv fn error_status(matches: cli.Matches, mode: cli_command_kit.Mode, message: str, status: u8) -> u8
+    needs { std.sys.Stdio } {
+    if flag(matches, "json") {
+        try {
+            let report = Batch { status: "error", error: message.clone() }
+            std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n")?
+        } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln(terminal(message)) }
+    } else { std.sys.Stdio.eprintln(cli_command_kit.failure(mode, terminal(message)).text.trim_end()) }
+    status
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, cli_event_stream.DescriptorSys } { entry() }
+}
+
+priv fn entry() -> u8
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
+        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } {
+    let mode = cli_command_kit.mode_from_env()
+    let words = std.os.args()
+    if words.is_empty() && std.sys.Stdio.is_tty(0) { words.push("--help") }
+    let options = cli_command_kit.HelpOptions { width: cli_command_kit.terminal_width() }
+    let response = try {
+        match move cli_command_kit.parse(app()?, move words, mode, options) {
+            .Print { response } => response,
+            .Domain { matches } => {
+                return try { run(matches, mode)? } catch {
+                    RunError { message } => error_status(matches, mode, message, 1),
+                    Cancelled {} => error_status(matches, mode, "Cancelled", 130),
+                    std.sys.IoError { kind: .BrokenPipe, .. } => 1,
+                    std.sys.IoError { kind, .. } => error_status(matches, mode, kind.message(), 1),
+                }
+            },
+            .InstallSkill { source, cli_name, target } => cli_command_kit.install_response(source, cli_name, target, mode),
+        }
+    } catch { cli_command_kit.SetupError { message } => cli_command_kit.failure(mode, message) }
+    cli_command_kit.write(response) ?? 1
+}

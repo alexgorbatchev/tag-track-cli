@@ -1,0 +1,126 @@
+namespace tag_track_cli
+
+@derive(std.Json)
+priv struct Identity {
+    metadata: audio_metadata.Metadata
+    lookup: str
+}
+
+priv fn search_name(raw: str) -> str fails { regex.Refused } {
+    let video_id = regex.Matcher.compile(r"\s*\[[A-Za-z0-9_-]{11}\]\s*", regex.CompileOptions { ucp: true })?
+    let stripped = ""
+    let offset = 0u64
+    let spans = regex.find_all(video_id, raw)
+    for span in std.buf.view_of(spans) {
+        stripped.push(raw[offset..span.lo])
+        stripped.push(" ")
+        offset = span.hi
+    }
+    stripped.push(raw[offset..raw.len()])
+    let name = ""
+    for char in stripped.chars() {
+        let c: u32 = char
+        let text = std.text.from_scalar(c)
+        if "–—−‐‑‒―".contains(text) { name.push("-") }
+        else if "/\\?%*:|\"<>`".contains(text) { name.push("_") }
+        else { name.push(text) }
+    }
+    std.text.join(std.text.split_whitespace(name), " ")
+}
+
+priv fn search(mut resolver: audio_metadata.Resolver, query: str, artist: str, title: str,
+    token: audio_metadata.CancellationToken) -> audio_metadata.Recognition
+    needs { std.sys.Process, std.sys.Clock }
+    fails { audio_metadata.Error } {
+    let incomplete = false
+    let found: Option<audio_metadata.Metadata> = try {
+        let hit = resolver.itunes(query, artist, title, token)?
+        if artist.is_empty() && audio_metadata.normalize(hit.title) != audio_metadata.normalize(title) { .None }
+        else { .Some(move hit) }
+    } catch {
+        audio_metadata.Error.NoMatch => .None,
+        audio_metadata.Error.Cancelled => fail audio_metadata.Error.Cancelled,
+        audio_metadata.Error.Invalid { .. } | audio_metadata.Error.Tool { .. } |
+            audio_metadata.Error.Collision { .. } | audio_metadata.Error.Provider { .. } => { incomplete = true; .None },
+    }
+    if found is .Some(hit) && !hit.cover_url.is_empty() {
+        return audio_metadata.Recognition { metadata: move found }
+    }
+    let second: Option<audio_metadata.Metadata> = try {
+        let hit = resolver.musicbrainz(query, artist, title, token)?
+        if artist.is_empty() && audio_metadata.normalize(hit.title) != audio_metadata.normalize(title) { .None }
+        else { .Some(move hit) }
+    } catch {
+        audio_metadata.Error.NoMatch => .None,
+        audio_metadata.Error.Cancelled => fail audio_metadata.Error.Cancelled,
+        audio_metadata.Error.Invalid { .. } | audio_metadata.Error.Tool { .. } |
+            audio_metadata.Error.Collision { .. } | audio_metadata.Error.Provider { .. } => { incomplete = true; .None },
+    }
+    if found is .Some(hit) {
+        let combined = hit.clone()
+        if second is .Some(other) { combined.cover_url = other.cover_url.clone() }
+        return audio_metadata.Recognition { metadata: .Some(move combined), incomplete }
+    }
+    audio_metadata.Recognition { metadata: move second, incomplete }
+}
+
+priv fn nonempty(input: Option<str>, fallback: str) -> str {
+    if input is .Some(text) && !text.is_empty() { text.clone() } else { fallback.clone() }
+}
+
+priv fn identify(resolver: audio_metadata.Resolver, path: str, settings: Settings, token: audio_metadata.CancellationToken) -> Identity
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random }
+    fails { audio_metadata.Error, std.sys.IoError, regex.Refused } {
+    let leaf = std.path.file_name(path) ?? path.clone()
+    let stem = file_stem(leaf)
+    let query = search_name(stem)?
+    let split = std.text.split_once(query, " - ") ?? std.text.Pair { before: "", after: query.clone() }
+    let artist = nonempty(settings.artist, split.before)
+    let title = nonempty(settings.title, split.after)
+    let cache = resolver.cache.clone()
+    let key = if cache.root.is_empty() { "" } else {
+        let components: Vec<str> = [audio_metadata.file_key(path)?, query.clone(), artist.clone(), title.clone()]
+        std.json.encode(components)
+    }
+    if !settings.refresh && !key.is_empty() {
+        if cache.get_json("tag-track", key) is .Some(raw) {
+            let cached: Option<Identity> = try { .Some(std.json.decode(raw)?) } catch { std.json.Bad { .. } => .None }
+            if cached is .Some(hit) {
+                let result = hit.clone()
+                result.metadata.provider.push(" [cached]")
+                return move result
+            }
+        }
+    }
+    let active = resolver.clone()
+    if settings.refresh { active.cache = audio_metadata.Cache {} }
+    let recognized = active.identify(path, token, |hit| !hit.title.is_empty() && !hit.artist.is_empty())?
+    let result = if recognized.metadata is .Some(hit) {
+        let metadata = hit.clone()
+        if metadata.cover_url.is_empty() {
+            let text = "${metadata.artist} ${metadata.title}"
+            let filled = search(mut active, text, metadata.artist, metadata.title, token)?
+            if filled.metadata is .Some(other) {
+                metadata.cover_url = other.cover_url.clone()
+                if metadata.album.is_empty() { metadata.album = other.album.clone() }
+                if metadata.release_date.is_empty() { metadata.release_date = other.release_date.clone() }
+            }
+        }
+        if metadata.provider == "Shazam" { metadata.provider = "Shazam API" }
+        Identity { metadata: move metadata, lookup: "audio" }
+    } else {
+        let text = query.replace("_", " ")
+        if !std.text.lower(text).contains(std.text.lower(artist)) { text = "$artist $text" }
+        let searched = search(mut active, text, artist, title, token)?
+        if searched.metadata is .Some(hit) {
+            Identity { metadata: hit.clone(), lookup: "text" }
+        } else {
+            return Identity {
+                metadata: audio_metadata.Metadata { artist: move artist, title: move title, provider: "Filename Fallback" },
+                lookup: if recognized.incomplete || searched.incomplete { "failed" } else { "no_match" },
+            }
+        }
+    }
+    if !key.is_empty() { let _ = cache.put_json("tag-track", key, std.json.encode(result), 7)? }
+    move result
+}

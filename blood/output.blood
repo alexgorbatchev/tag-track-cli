@@ -1,0 +1,162 @@
+namespace tag_track_cli
+
+@derive(std.Json)
+priv struct InspectionResult {
+    path: str
+    filename: str
+    format: str
+    codec: str
+    duration: u64
+    duration_seconds: f64
+    bit_rate_kbps: u32
+    sample_rate_hz: u32
+    channels: u32
+    @std.Json(omit_empty)
+    title: str
+    @std.Json(omit_empty)
+    artist: str
+    @std.Json(omit_empty)
+    album: str
+    @std.Json(omit_empty)
+    date: str
+    @std.Json(omit_empty)
+    genre: str
+    @std.Json(omit_empty)
+    comment: str
+    has_artwork: bool
+    @std.Json(omit_empty)
+    artwork_width: Option<u32>
+    @std.Json(omit_empty)
+    artwork_height: Option<u32>
+    is_square_artwork: bool
+    @std.Json(omit_empty)
+    raw_tags: Map<str, str>
+}
+
+@derive(std.Json)
+priv struct FileResult {
+    input_file: str
+    status: str
+    @std.Json(omit_empty)
+    output_file: Option<str> = .None
+    @std.Json(omit_empty)
+    error: Option<str> = .None
+    @std.Json(omit_empty)
+    inspection: Option<InspectionResult> = .None
+    @std.Json(omit_empty)
+    metadata: Option<TrackMetadata> = .None
+    @std.Json(omit_empty)
+    dry_run: Option<bool> = .None
+}
+
+@derive(std.Json)
+priv struct Batch {
+    status: str
+    results: Vec<FileResult> = []
+    @std.Json(omit_empty)
+    error: str = ""
+}
+
+priv fn nonzero(value: u32) -> Option<u32> { if value == 0 { .None } else { .Some(value) } }
+
+priv fn inspected(info: audio_metadata.Inspection) -> FileResult {
+    FileResult {
+        input_file: info.path.clone(), status: "success",
+        inspection: .Some(InspectionResult {
+            path: info.path.clone(), filename: info.filename.clone(), format: info.format.clone(), codec: info.codec.clone(),
+            duration: (info.duration_seconds * 1000000000.0).round().to_u64(),
+            duration_seconds: info.duration_seconds, bit_rate_kbps: info.bit_rate_kbps,
+            sample_rate_hz: info.sample_rate_hz, channels: info.channels, title: info.title.clone(),
+            artist: info.artist.clone(), album: info.album.clone(), date: info.date.clone(), genre: info.genre.clone(),
+            comment: info.comment.clone(), has_artwork: info.has_artwork, artwork_width: nonzero(info.artwork_width),
+            artwork_height: nonzero(info.artwork_height), is_square_artwork: info.is_square_artwork, raw_tags: info.tags.clone(),
+        }),
+    }
+}
+
+priv fn terminal(value: str) -> str {
+    let filtered = ""
+    for char in value.chars() {
+        let scalar: u32 = char
+        if scalar < 32 || (scalar >= 127 && scalar <= 159) { filtered.push(" ") }
+        else { filtered.push(std.text.from_scalar(scalar)) }
+    }
+    move filtered
+}
+
+priv fn duration_text(seconds: f64) -> str {
+    let count = seconds.round().to_u64()
+    let hours = count / 3600
+    let mins = count / 60 % 60
+    let secs = count % 60
+    if hours > 0 { "${hours}h${mins}m${secs}s" }
+    else if mins > 0 { "${mins}m${secs}s" }
+    else { "${secs}s" }
+}
+
+priv fn inspection_text(info: InspectionResult, mode: cli_command_kit.Mode) -> str {
+    let path = terminal(info.path)
+    let length = duration_text(info.duration_seconds)
+    let agent = mode == .Agent
+    let text = if agent {
+        "file: $path\nformat: ${info.format}\ncodec: ${info.codec}\nduration: $length\nbitrate: ${info.bit_rate_kbps} kbps\nsample_rate: ${info.sample_rate_hz} Hz\nchannels: ${info.channels}\n"
+    } else {
+        "File: $path\n  Codec / Format: ${info.codec} (${info.format}, ${info.bit_rate_kbps} kbps, ${info.sample_rate_hz} Hz)\n  Duration: $length\n"
+    }
+    for (compact, human, value) in [
+        ("title", "Title", info.title.clone()), ("artist", "Artist", info.artist.clone()), ("album", "Album", info.album.clone()),
+        ("date", "Date / Year", info.date.clone()), ("genre", "Genre", info.genre.clone()), ("comment", "Comment", info.comment.clone()),
+    ] {
+        if !value.is_empty() { text.push("${if agent { compact } else { "  $human" }}: ${terminal(value)}\n") }
+    }
+    let size = "${info.artwork_width ?? 0u32}x${info.artwork_height ?? 0u32}"
+    if agent {
+        text.push("has_artwork: ${info.has_artwork}\n")
+        if info.has_artwork { text.push("artwork_dimensions: $size\nartwork_square: ${info.is_square_artwork}\n") }
+    } else if info.has_artwork {
+        text.push("  Cover Art: $size${if info.is_square_artwork { " (1:1 square)" } else { "" }}\n\n")
+    } else { text.push("  Cover Art: none\n\n") }
+    move text
+}
+
+priv fn render(result: FileResult, action: Action, mode: cli_command_kit.Mode) -> str {
+    if result.inspection is .Some(info) { return inspection_text(info, mode) }
+    let .Some(info) = result.metadata else { return "" }
+    let path = terminal(result.input_file)
+    let output = terminal(result.output_file ?? "")
+    let title = terminal(info.title)
+    let artist = terminal(info.artist)
+    let album = terminal(info.album)
+    let year = terminal(info.release_year)
+    let provider = terminal(info.source)
+    let cover = terminal(info.cover_art_url)
+    if action == .Artwork {
+        if mode == .Agent { return "file: $path\nartwork: $cover\nstatus: ok\noutput: $output\n" }
+        return "[OK] Artwork embedded: $output\n"
+    }
+    if mode == .Agent {
+        let text = "file: $path\ntitle: $title\nartist: $artist\n"
+        if result.dry_run.is_some() || !album.is_empty() { text.push("album: $album\n") }
+        if result.dry_run.is_some() || !year.is_empty() { text.push("year: $year\n") }
+        text.push("source: $provider\n")
+        if result.dry_run.is_some() { text.push("cover_art: $cover\ndry_run: true\n") }
+        else { text.push("output: $output\n") }
+        return move text
+    }
+    if result.dry_run.is_some() {
+        let text = "Preview for $path:\n  Artist: $artist\n  Title: $title\n"
+        if !album.is_empty() { text.push("  Album: $album\n") }
+        if !year.is_empty() { text.push("  Year: $year\n") }
+        if !cover.is_empty() { text.push("  Artwork: $cover\n") }
+        text.push("  Source: $provider\n  [DRY RUN - file was not modified]\n\n")
+        return move text
+    }
+    if action == .Edit || title.is_empty() { return "DONE: $output\n" }
+    "  - matched: \"$artist - $title\" ($album, $year)\n  - source: $provider\nDONE: $output\n"
+}
+
+priv fn file_stem(leaf: str) -> str {
+    let ext = std.path.extension(leaf) ?? ""
+    if ext.is_empty() { leaf.clone() }
+    else { leaf[..leaf.len() - ext.len() - 1].clone() }
+}
