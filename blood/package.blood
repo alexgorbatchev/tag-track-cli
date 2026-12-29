@@ -9,7 +9,7 @@ Package {
         Dep { name: "regex", source: .Blood },
         Dep {
             name: "audio_metadata"
-            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "bb6b10427bcd6c5cffe43cce1890e7dc674fd1ee" }
+            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "0ce7d8bbf7f9949a514a6a3c7798376711e39b95" }
             caps: [.Process, .Fs, .Env, .Clock, .Random]
         },
         Dep {

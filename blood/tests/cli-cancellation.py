@@ -1,0 +1,214 @@
+import http.server
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+if os.name != "posix":
+    sys.exit(0)
+
+binary = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory(prefix="tag-track-cancel-") as tmp:
+    root = Path(tmp)
+    source = root / "fixture.flac"
+    later = root / "later.flac"
+    previous = root / "earlier.flac"
+    out = root / "output"
+    out.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "sine=frequency=440:duration=1.2", str(source)], check=True)
+    original = source.read_bytes()
+    later.write_bytes(original)
+    previous.write_bytes(original)
+    tools = root / "tools"
+    tools.mkdir()
+    stub = tools / "ffmpeg"
+    marker = root / "active-pid"
+    release_probe = root / "release-probe"
+    attempted_install = root / "attempted-install"
+    stub.write_text(f"""#!{sys.executable}
+import os, pathlib, sys, time
+if sys.argv[1:] == ["-version"]:
+    if not os.environ.get("TAG_TRACK_TEST_DELAY_PROBE"):
+        print("ffmpeg version 6.1.2")
+        sys.exit(0)
+    pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and not pathlib.Path({str(release_probe)!r}).exists():
+        time.sleep(0.02)
+    sys.exit(1)
+if sys.argv[-1].endswith("/audio") and any(arg.endswith("/fixture.flac") for arg in sys.argv):
+    pathlib.Path(sys.argv[-1].removeprefix("file:")).write_bytes(b"partial")
+    pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))
+    time.sleep(45)
+os.execv({shutil.which("ffmpeg")!r}, ["ffmpeg", *sys.argv[1:]])
+""")
+    stub.chmod(0o755)
+    for name in ("brew", "apt-get"):
+        manager = tools / name
+        manager.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(attempted_install))}\nexit 1\n")
+        manager.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+               XDG_CACHE_HOME=str(root / "cache"), XDG_DATA_HOME=str(root / "data"))
+    curl = tools / "curl"
+    curl.write_text(f"""#!{sys.executable}
+import os, pathlib, sys
+pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))
+os.execv({shutil.which("curl")!r}, ["curl", *sys.argv[1:]])
+""")
+    curl.chmod(0o755)
+    request = threading.Event()
+    request_done = threading.Event()
+    paths = []
+
+    class SlowProvider(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            request.set()
+            request_done.wait(10)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.do_GET()
+
+        def log_message(self, *_):
+            pass
+
+    def exists(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def wait_for_marker(proc):
+        until = time.monotonic() + 8
+        while not marker.exists() or not marker.read_text():
+            assert proc.poll() is None and time.monotonic() < until
+            time.sleep(0.02)
+        return int(marker.read_text())
+
+    def check(args, interruption, expected, *, retained=(), endpoint=None, probe=False):
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            check_process(args, interruption, expected, retained, endpoint, probe, reader, writer)
+
+    def check_process(args, interruption, expected, retained, endpoint, probe, reader, writer):
+        child_env = dict(env, TAG_TRACK_TEST_DELAY_PROBE="1" if probe else "")
+        fd = writer.fileno()
+        progress_fd = (fd,) if retained else ()
+        target = f"fd://{fd}" if progress_fd else "stderr"
+        proc = subprocess.Popen([binary, "--json", "--progress-target", target, *args],
+                                cwd=root, env=child_env, stdin=subprocess.DEVNULL, pass_fds=progress_fd,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        child = None
+        try:
+            child = wait_for_marker(proc)
+            if endpoint:
+                assert request.wait(8), "loopback request never arrived"
+                assert paths == [endpoint], paths
+            proc.send_signal(interruption)
+            if probe:
+                # Dependency commands admitted before the signal finish normally.
+                time.sleep(0.12)
+                assert proc.poll() is None and exists(child)
+                release_probe.touch()
+            proc.wait(timeout=4)
+            orphan = child is not None and exists(child)
+            files = sorted(p.name for p in out.iterdir())
+            assert (proc.returncode, orphan, files) == (130, False, sorted(retained)), (
+                interruption.name, proc.returncode, orphan, files)
+            stdout, stderr = proc.communicate(timeout=2)
+            report = json.loads(stdout)
+            assert report["status"] == "error", report
+            assert [(Path(item["input_file"]).name, item["status"], item.get("error"))
+                    for item in report["results"]] == expected, report
+            if progress_fd:
+                assert not stderr, stderr
+                assert os.get_blocking(fd), "progress descriptor retained O_NONBLOCK"
+                writer.close()
+                reader.settimeout(2)
+                with reader.makefile("r") as stream:
+                    progress = stream.read()
+            else:
+                progress = stderr
+            events = [json.loads(line) for line in progress.splitlines()]
+            assert [event["sequence"] for event in events] == list(range(1, len(events) + 1)), events
+            percentages = [event["percent"] for event in events]
+            assert percentages == sorted(percentages), events
+            assert not attempted_install.exists()
+            if probe:
+                assert not events, events
+                assert source.read_bytes() == original and not list(out.iterdir())
+                return
+            # Progress gets one terminal event for each started file. The JSON
+            # report also accounts for the files skipped after cancellation.
+            started = expected[:-1] if retained else expected
+            for name, status, _ in started:
+                terminal = [event for event in events
+                            if event["type"] in ("error", "complete")
+                            and Path(event["result"]["path"]).name == name]
+                assert len(terminal) == 1 and terminal[0]["type"] == (
+                    "error" if status == "error" else "complete"), terminal
+            assert len([event for event in events if event["type"] == "error"]) == 1, events
+            assert source.read_bytes() == original and later.read_bytes() == original
+            assert sorted(entry.name for entry in root.glob(".audio-metadata-*")) == []
+            if retained:
+                tagged = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
+                    "format_tags=title", "-of", "default=nw=1:nk=1", out / retained[0]], text=True)
+                assert tagged.strip() == "Changed", tagged
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=3)
+            if child is not None and exists(child):
+                os.kill(child, signal.SIGKILL)
+            proc.stdout.close()
+            proc.stderr.close()
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), SlowProvider) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        env.update(TAG_TRACK_SHAZAM_URL=base + "/recognize", TAG_TRACK_ITUNES_URL=base + "/itunes",
+                   TAG_TRACK_MUSICBRAINZ_URL=base + "/musicbrainz", TAG_TRACK_COVERS_URL=base,
+                   TAG_TRACK_ACOUSTID_URL=base + "/acoustid", ACOUSTID_CLIENT="")
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        cancelled = ("fixture.flac", "error", "Cancelled")
+        cases = [
+            (["track", "update", "--no-lookup", "--title", "Changed", "--out-dir", out, previous, source, later],
+             [("earlier.flac", "success", None), cancelled, ("later.flac", "error", "Cancelled")],
+             {"retained": ("earlier.flac",)}),
+            (["track", "update", "--no-lookup", "--title", "Changed", "--in-place", source],
+             [cancelled], {}),
+            (["artwork", "embed", "--no-cache", "--url", base + "/cover.png", "--out-dir", out, source],
+             [cancelled], {"endpoint": "/cover.png"}),
+            (["track", "update", "--dry-run", "--no-cache", source],
+             [cancelled], {"endpoint": "/recognize"}),
+            (["track", "update", "--no-lookup", "--auto-install", "--title", "Changed", "--out-dir", out, source],
+             [cancelled], {"probe": True}),
+        ]
+        try:
+            for interruption in (signal.SIGINT, signal.SIGTERM):
+                for args, expected, options in cases:
+                    marker.unlink(missing_ok=True)
+                    release_probe.unlink(missing_ok=True)
+                    paths.clear()
+                    request.clear()
+                    request_done.clear()
+                    try:
+                        check(args, interruption, expected, **options)
+                    finally:
+                        request_done.set()
+                        for filename in options.get("retained", ()):
+                            (out / filename).unlink(missing_ok=True)
+        finally:
+            server.shutdown()
+            worker.join()

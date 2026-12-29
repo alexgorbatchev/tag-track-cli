@@ -66,11 +66,12 @@ priv struct Progress {
     percent: f64 = 0.0
 }
 
-priv fn open_progress(matches: cli.Matches, total: u64) -> Progress
+priv fn open_progress(matches: cli.Matches, total: u64, operation: std.tasks.CancelSource) -> Progress
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Random, std.tasks.Tasks }
-    fails { RunError } {
+    fails { RunError, Cancelled } {
     let address = nonempty(value(matches, "progress-target"), nonempty(value(matches, "progress-socket"),
         std.sys.Env.var("TAG_TRACK_PROGRESS_TARGET") ?? "")).trim()
+    // Keep the result stream writable after the audio operation is cancelled.
     let cancel = std.tasks.CancelSource.new()
     errdefer std.tasks.CancelSource.close(move cancel)
     if address.is_empty() {
@@ -80,9 +81,10 @@ priv fn open_progress(matches: cli.Matches, total: u64) -> Progress
         let target = cli_event_stream.Target.parse(address)?
         let job_id = value(matches, "job-id") ?? std.enc.hex_str(std.sys.Random.bytes(16)?)
         let stdout = target == .Stdout
-        let reporter = cli_event_stream.Reporter.connect(target, cancel)?
+        let reporter = cli_event_stream.Reporter.connect(target, operation)?
         Progress { reporter: move reporter, cancel: move cancel, stdout, total, job_id: move job_id }
     } catch {
+        std.tasks.Cancelled {} => fail Cancelled {},
         _ => fail RunError { message: "Could not connect progress destination $address" },
     }
 }

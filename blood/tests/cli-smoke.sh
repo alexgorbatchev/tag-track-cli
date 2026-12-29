@@ -2,6 +2,8 @@
 set -euo pipefail
 
 binary="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+test_dir="$(cd "$(dirname "$0")" && pwd)"
+python3 "$test_dir/cli-cancellation.py" "$binary"
 fixture="$(mktemp -d)"
 trap 'rm -r -- "$fixture"' EXIT
 cd "$fixture"
@@ -197,16 +199,23 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
                 for file in (path, "second.flac")
             ]}, invalid
 
-            p = subprocess.Popen([binary, "--json", "track", "inspect", "-"], env=env, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            time.sleep(0.2)
-            p.send_signal(signal.SIGINT)
-            # Keep stdin open while checking that the signal wakes the read loop.
-            assert p.wait(timeout=4) == 130
-            assert json.load(p.stdout) == {"status": "error", "results": [
-                {"input_file": "", "status": "error", "error": "Cancelled"}
-            ]}
-            p.stdin.close()
+            if os.name == "posix":
+                for interruption in (signal.SIGINT, signal.SIGTERM):
+                    with subprocess.Popen([binary, "--json", "track", "inspect", "-"], env=env,
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, text=True) as p:
+                        try:
+                            time.sleep(0.2)
+                            p.send_signal(interruption)
+                            # Keep stdin open while the signal wakes the read loop.
+                            assert p.wait(timeout=4) == 130
+                            assert json.load(p.stdout) == {"status": "error", "results": [
+                                {"input_file": "", "status": "error", "error": "Cancelled"}
+                            ]}
+                            assert p.stderr.read() == ""
+                        finally:
+                            if p.poll() is None:
+                                p.kill()
         finally:
             server.shutdown()
             worker.result()

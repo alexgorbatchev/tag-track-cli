@@ -29,12 +29,13 @@ priv fn search_name(raw: str) -> str fails { regex.Refused } {
 }
 
 priv fn search(mut resolver: audio_metadata.Resolver, query: str, artist: str, title: str,
-    token: audio_metadata.CancellationToken) -> audio_metadata.Recognition
+    cancel: std.tasks.CancelSource) -> audio_metadata.Recognition
     needs { std.sys.Process, std.sys.Clock }
     fails { audio_metadata.Error } {
+    let token = audio_metadata.CancellationToken {}
     let incomplete = false
     let found: Option<audio_metadata.Metadata> = try {
-        let hit = resolver.itunes(query, artist, title, token)?
+        let hit = resolver.itunes(query, artist, title, token, .Some(cancel))?
         if artist.is_empty() && audio_metadata.normalize(hit.title) != audio_metadata.normalize(title) { .None }
         else { .Some(move hit) }
     } catch {
@@ -47,7 +48,7 @@ priv fn search(mut resolver: audio_metadata.Resolver, query: str, artist: str, t
         return audio_metadata.Recognition { metadata: move found }
     }
     let second: Option<audio_metadata.Metadata> = try {
-        let hit = resolver.musicbrainz(query, artist, title, token)?
+        let hit = resolver.musicbrainz(query, artist, title, token, .Some(cancel))?
         if artist.is_empty() && audio_metadata.normalize(hit.title) != audio_metadata.normalize(title) { .None }
         else { .Some(move hit) }
     } catch {
@@ -68,7 +69,7 @@ priv fn nonempty(input: Option<str>, fallback: str) -> str {
     if input is .Some(text) && !text.is_empty() { text.clone() } else { fallback.clone() }
 }
 
-priv fn identify(resolver: audio_metadata.Resolver, path: str, settings: Settings, token: audio_metadata.CancellationToken) -> Identity
+priv fn identify(resolver: audio_metadata.Resolver, path: str, settings: Settings, cancel: std.tasks.CancelSource) -> Identity
     needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random }
     fails { audio_metadata.Error, std.sys.IoError, regex.Refused } {
     let leaf = std.path.file_name(path) ?? path.clone()
@@ -94,12 +95,13 @@ priv fn identify(resolver: audio_metadata.Resolver, path: str, settings: Setting
     }
     let active = resolver.clone()
     if settings.refresh { active.cache = audio_metadata.Cache {} }
-    let recognized = active.identify(path, token, |hit| !hit.title.is_empty() && !hit.artist.is_empty())?
+    let recognized = active.identify(path, audio_metadata.CancellationToken {},
+        |hit| !hit.title.is_empty() && !hit.artist.is_empty(), .Some(cancel))?
     let result = if recognized.metadata is .Some(hit) {
         let metadata = hit.clone()
         if metadata.cover_url.is_empty() {
             let text = "${metadata.artist} ${metadata.title}"
-            let filled = search(mut active, text, metadata.artist, metadata.title, token)?
+            let filled = search(mut active, text, metadata.artist, metadata.title, cancel)?
             if filled.metadata is .Some(other) {
                 metadata.cover_url = other.cover_url.clone()
                 if metadata.album.is_empty() { metadata.album = other.album.clone() }
@@ -111,7 +113,7 @@ priv fn identify(resolver: audio_metadata.Resolver, path: str, settings: Setting
     } else {
         let text = query.replace("_", " ")
         if !std.text.lower(text).contains(std.text.lower(artist)) { text = "$artist $text" }
-        let searched = search(mut active, text, artist, title, token)?
+        let searched = search(mut active, text, artist, title, cancel)?
         if searched.metadata is .Some(hit) {
             Identity { metadata: hit.clone(), lookup: "text" }
         } else {
@@ -121,6 +123,7 @@ priv fn identify(resolver: audio_metadata.Resolver, path: str, settings: Setting
             }
         }
     }
+    if cancel.is_cancelled() { fail audio_metadata.Error.Cancelled }
     if !key.is_empty() { let _ = cache.put_json("tag-track", key, std.json.encode(result), 7)? }
     move result
 }

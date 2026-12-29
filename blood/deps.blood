@@ -24,15 +24,22 @@ priv fn managed_dir() -> str needs { std.sys.Env } fails { RunError } {
     }
 }
 
-priv fn audio_tools(action: Action, auto_install: bool) -> audio_metadata.Tools
+priv fn audio_tools(action: Action, auto_install: bool, cancel: std.tasks.CancelSource) -> audio_metadata.Tools
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { RunError } {
     let directory = managed_dir()?
-    let permission = if auto_install { cli_deps.InstallPermission.AllowInstall } else { cli_deps.InstallPermission.CheckOnly }
     let tools = audio_metadata.Tools {}
     let names: Vec<str> = if action == .Inspect { ["ffprobe"] } else { ["ffprobe", "ffmpeg"] }
     for name in names {
-        let report = try { cli_deps.ensure(dependency(name), directory, permission)? } catch {
+        if cancel.is_cancelled() { fail RunError { message: "Cancelled" } }
+        let tool = dependency(name)
+        let report = try { cli_deps.verify(tool, directory)? } catch {
             _ => fail RunError { message: "Could not prepare $name. Run tag-track dependencies check." },
+        }
+        if cancel.is_cancelled() { fail RunError { message: "Cancelled" } }
+        if auto_install && !report.satisfied() {
+            report = try { cli_deps.install(tool, directory, .AllowInstall)? } catch {
+                _ => fail RunError { message: "Could not prepare $name. Run tag-track dependencies check." },
+            }
         }
         if !report.satisfied() { fail RunError { message: "$name 4.4 or newer is required. Run tag-track dependencies install." } }
         if name == "ffprobe" { tools.ffprobe = report.path ?? name.clone() }

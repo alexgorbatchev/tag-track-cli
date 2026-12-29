@@ -100,12 +100,12 @@ priv fn edits(metadata: audio_metadata.Metadata, settings: Settings, previous: s
     }
 }
 
-priv fn artwork_bytes(resolver: audio_metadata.Resolver, location: str, token: audio_metadata.CancellationToken,
+priv fn artwork_bytes(resolver: audio_metadata.Resolver, location: str, cancel: std.tasks.CancelSource,
     refresh: bool) -> Vec<u8>
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock }
     fails { audio_metadata.Error, std.sys.IoError, RunError } {
     if location.starts_with("https://") || location.starts_with("http://") {
-        return resolver.artwork(location, token, refresh)?
+        return resolver.artwork(location, audio_metadata.CancellationToken {}, refresh, .Some(cancel))?
     }
     let info = std.sys.Fs.lstat(location)?
     let maximum = 20 * 1024 * 1024u64
@@ -129,10 +129,12 @@ priv fn apply_overrides(mut metadata: audio_metadata.Metadata, settings: Setting
     if settings.source_url is .Some(value) { metadata.audio_source_url = value.clone() }
 }
 
-priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settings, mut progress: Progress) -> FileResult
+priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settings, mut progress: Progress,
+    cancel: std.tasks.CancelSource) -> FileResult
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Process, std.sys.Fs, std.sys.Clock,
         std.sys.Random, std.sys.Env, std.tasks.Tasks, std.sys.Stdio }
     fails { audio_metadata.Error, std.sys.IoError, regex.Refused, RunError } {
+    if cancel.is_cancelled() { fail audio_metadata.Error.Cancelled }
     let token = audio_metadata.CancellationToken {}
     let source_info = try { std.sys.Fs.lstat(source)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => fail RunError { message: "Audio file not found. Check the path." },
@@ -141,7 +143,7 @@ priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settin
     if source_info.kind != .File { fail RunError { message: "Audio source must be a regular file" } }
     if settings.action == .Inspect {
         emit(mut progress, Event { kind: "phase_start", phase: "inspect" })?
-        let info = audio_metadata.inspect(resolver.tools, source, token)?
+        let info = audio_metadata.inspect(resolver.tools, source, token, .Some(cancel))?
         emit(mut progress, Event { kind: "complete", phase: "complete", result: .Some(EventResult {
             path: source.clone(), status: "ok", title: info.title.clone(), artist: info.artist.clone(),
         }) })?
@@ -150,9 +152,9 @@ priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settin
 
     let message = if settings.action == .Update { "Identifying track metadata" } else { "Reading existing tags" }
     emit(mut progress, Event { kind: "phase_start", phase: "identify", message: "$message for $source" })?
-    let info = audio_metadata.inspect(resolver.tools, source, token)?
+    let info = audio_metadata.inspect(resolver.tools, source, token, .Some(cancel))?
     let (metadata, lookup, comment): (audio_metadata.Metadata, Option<str>, Option<str>) = if settings.action == .Update {
-        let identity = identify(resolver, source, settings, token)?
+        let identity = identify(resolver, source, settings, cancel)?
         (identity.metadata.clone(), .Some(identity.lookup.clone()), settings.comment.clone())
     } else {
         (audio_metadata.Metadata {
@@ -171,11 +173,12 @@ priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settin
     }) })?
     let target = target_path(source, metadata, settings)?
     let warning = if lookup is .Some("failed") { "A metadata service could not answer for $source. Used its file name." } else { "" }
+    if cancel.is_cancelled() { fail audio_metadata.Error.Cancelled }
     if !settings.dry_run {
         let update = edits(metadata, settings, info.comment)?
         if !metadata.cover_url.is_empty() {
             update.artwork = try {
-                .Some(artwork_bytes(resolver, metadata.cover_url, token, settings.refresh)?)
+                .Some(artwork_bytes(resolver, metadata.cover_url, cancel, settings.refresh)?)
             } catch {
                 audio_metadata.Error.Cancelled => fail audio_metadata.Error.Cancelled,
                 error => {
@@ -188,7 +191,7 @@ priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settin
         }
         update.prepared_artwork = settings.prepared_artwork
         update.replace_all_artwork = settings.action == .Artwork
-        let _ = save(source, target, source_info, resolver.tools, settings, update, token)?
+        let _ = save(source, target, source_info, resolver.tools, settings, update, cancel)?
         emit(mut progress, Event { kind: "tagged", phase: "tag" })?
     }
     emit(mut progress, Event { kind: "complete", phase: "complete", result: .Some(EventResult {
@@ -210,7 +213,7 @@ priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settin
 }
 
 priv fn save(source: str, target: str, original: std.sys.Stat, tools: audio_metadata.Tools, settings: Settings,
-    update: audio_metadata.TagUpdate, token: audio_metadata.CancellationToken) -> str
+    update: audio_metadata.TagUpdate, cancel: std.tasks.CancelSource) -> str
     needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Env }
     fails { audio_metadata.Error, std.sys.IoError, RunError } {
     let source_path = std.sys.Fs.resolve(source)?
@@ -219,7 +222,7 @@ priv fn save(source: str, target: str, original: std.sys.Stat, tools: audio_meta
     if std.sys.Fs.lstat(source_path)? != original {
         fail RunError { message: "Source changed during tagging: $source" }
     }
-    let _ = audio_metadata.write(tools, source_path, dest, update, token)?
+    let _ = audio_metadata.write(tools, source_path, dest, update, audio_metadata.CancellationToken {}, .Some(cancel))?
     if settings.in_place && source_path != dest {
         try {
             if std.sys.Fs.lstat(source_path)?.file_id() != original.file_id() {

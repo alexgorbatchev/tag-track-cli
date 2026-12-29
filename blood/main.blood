@@ -33,7 +33,7 @@ priv fn close_watcher(move watcher: std.sys.SignalWatcher) needs { std.sys.Signa
     }
 }
 
-priv fn stdin_paths() -> Vec<str> needs { std.sys.Env, std.sys.Signals, std.sys.Stdio, std.os.Libc }
+priv fn stdin_paths(cancel: std.tasks.CancelSource) -> Vec<str> needs { std.sys.Env, std.sys.Stdio, std.os.Libc }
     fails { RunError, Cancelled, std.sys.IoError } {
     let bytes = std.bytes.Bytes.new()
     let limit = 8 * 1024 * 1024u64
@@ -42,10 +42,8 @@ priv fn stdin_paths() -> Vec<str> needs { std.sys.Env, std.sys.Signals, std.sys.
             if bytes.len() > limit { fail RunError { message: "Stdin paths exceed 8 MiB" } }
         }
     } else {
-        let watcher = std.sys.Signals.open([.Int, .Term])?
-        defer close_watcher(move watcher)
         while true {
-            if std.sys.Signals.try_recv(watcher)?.is_some() { fail Cancelled {} }
+            if cancel.is_cancelled() { fail Cancelled {} }
             let size = try {
                 std.sys.read_fd_within(0, "stdin", mut bytes, 25000000, false)?
             } catch {
@@ -62,18 +60,18 @@ priv fn stdin_paths() -> Vec<str> needs { std.sys.Env, std.sys.Signals, std.sys.
     paths_from_text(text)?
 }
 
-priv fn paths(matches: cli.Matches, command: cli.CmdId) -> Vec<str>
-    needs { std.sys.Env, std.sys.Signals, std.sys.Stdio, std.os.Libc }
+priv fn paths(matches: cli.Matches, command: cli.CmdId, cancel: std.tasks.CancelSource) -> Vec<str>
+    needs { std.sys.Env, std.sys.Stdio, std.os.Libc }
     fails { RunError, Cancelled, std.sys.IoError } {
     let files = cli.texts(matches, command, "operands")
-    if files.is_empty() && !std.sys.Stdio.is_tty(0) { return stdin_paths()? }
+    if files.is_empty() && !std.sys.Stdio.is_tty(0) { return stdin_paths(cancel)? }
     let loaded = false
     let paths: Vec<str> = []
     for path in files {
         if path == "-" {
             if !loaded {
                 loaded = true
-                let piped = stdin_paths()?
+                let piped = stdin_paths(cancel)?
                 for name in piped { paths.push(name.clone()) }
             }
         } else { paths.push(expand_home(path)) }
@@ -148,31 +146,34 @@ priv fn failed(path: str, message: str) -> FileResult {
     FileResult { input_file: path.clone(), status: "error", error: .Some(message.clone()) }
 }
 
-priv fn batch(matches: cli.Matches, files: Vec<str>, opts: Settings, mode: cli_command_kit.Mode) -> u8
+priv fn batch(matches: cli.Matches, files: Vec<str>, opts: Settings, mode: cli_command_kit.Mode,
+    cancel: std.tasks.CancelSource) -> u8
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
         std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.tasks.Tasks }
-    fails { RunError, std.sys.IoError } {
-    let progress = open_progress(matches, files.len())?
+    fails { RunError, Cancelled, std.sys.IoError } {
+    let progress = open_progress(matches, files.len(), cancel)?
     let stdout = progress.stdout
     let results: Vec<FileResult> = []
     let status = 0u8
-    let tools: Option<audio_metadata.Tools> = try { .Some(audio_tools(opts.action, flag(matches, "auto-install"))?) } catch {
+    let tools: Option<audio_metadata.Tools> = try { .Some(audio_tools(opts.action, flag(matches, "auto-install"), cancel)?) } catch {
         RunError { message } => {
-            for path in files { results.push(failed(path, message)) }
-            status = 1
+            status = if cancel.is_cancelled() { 130 } else { 1 }
+            let error = if status == 130 { "Cancelled" } else { move message }
+            for path in files { results.push(failed(path, error)) }
             .None
         },
     }
     if tools is .Some(tools) {
         let providers = resolver(tools, opts)
         for path in files {
+            if status == 130 { results.push(failed(path, "Cancelled")); continue }
             progress.step += 1
             if flag(matches, "verbose") {
                 let operation = if opts.dry_run { "Previewing" } else if opts.action == .Inspect { "Inspecting" } else { "Tagging" }
                 std.sys.Stdio.eprintln("$operation ${terminal(path)}")
             }
             let result = try {
-                process(path, providers, opts, mut progress)?
+                process(path, providers, opts, mut progress, cancel)?
             } catch {
                 audio_metadata.Error.Cancelled => {
                     status = 130
@@ -193,9 +194,9 @@ priv fn batch(matches: cli.Matches, files: Vec<str>, opts: Settings, mode: cli_c
                 } catch { RunError { message } => std.sys.Stdio.eprintln(terminal(message)) }
             }
             results.push(move result)
-            if status == 130 { break }
         }
     }
+    if cancel.is_cancelled() { status = 130 }
     if !dispose_progress(move progress) && status == 0 { status = 1 }
     if flag(matches, "json") {
         let state = if status == 0 { "success" } else { "error" }
@@ -236,7 +237,50 @@ priv fn run(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
     if name is "track" | "artwork" | "dependencies" | "self" {
         fail RunError { message: "Supply a subcommand. Run tag-track $name --help for commands." }
     }
-    let files = try { paths(matches, cmd)? } catch {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    if std.os.target() is .Windows { return run_files(matches, mode, cmd, name, cancel)? }
+    let ready = std.sync.Channel.new<Result<(), std.sys.IoError>>(1)
+    defer std.sync.Channel.release(move ready)
+    let finished = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move finished)
+    scope {
+        let watch = fork { watch_cancellation(ready, cancel, finished) }
+        let result = try {
+            let started = try { ready.recv()? } catch {
+                _ => fail std.sys.IoError { kind: .Invalid, path: "signal watcher" },
+            }
+            started?
+            run_files(matches, mode, cmd, name, cancel)?
+        }
+        finished.cancel()
+        std.tasks.Task.join_ok(move watch)
+        result?
+    }
+}
+
+priv fn watch_cancellation(ready: std.sync.Channel<Result<(), std.sys.IoError>>,
+    cancel: std.tasks.CancelSource, finished: std.tasks.CancelSource)
+    needs { std.sys.Signals, std.sys.Stdio } {
+    let watcher = try { std.sys.Signals.open([.Int, .Term])? } catch {
+        error => { let _ = ready.send(.Err(error)); return },
+    }
+    defer close_watcher(move watcher)
+    let _ = ready.send(.Ok(()))
+    while !finished.is_cancelled() {
+        let received = try { std.sys.Signals.wait(watcher, .Some(25000000))?.is_some() } catch {
+            std.sys.IoError { .. } => true,
+        }
+        if received { cancel.cancel() }
+    }
+}
+
+priv fn run_files(matches: cli.Matches, mode: cli_command_kit.Mode, cmd: cli.CmdId, name: str,
+    cancel: std.tasks.CancelSource) -> u8
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
+        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let files = try { paths(matches, cmd, cancel)? } catch {
         RunError { message } => return file_error_status(matches, mode, [], message, 1)?,
         Cancelled {} => return file_error_status(matches, mode, [], "Cancelled", 130)?,
         std.sys.IoError { kind, .. } => return file_error_status(matches, mode, [], kind.message(), 1)?,
@@ -245,7 +289,8 @@ priv fn run(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
     let opts = try { settings(matches, name)? } catch {
         RunError { message } => return file_error_status(matches, mode, files, message, 1)?,
     }
-    try { batch(matches, files, opts, mode)? } catch {
+    try { batch(matches, files, opts, mode, cancel)? } catch {
+        Cancelled {} => file_error_status(matches, mode, files, "Cancelled", 130)?,
         RunError { message } => file_error_status(matches, mode, files, message, 1)?,
         _ => ?,
     }
