@@ -153,6 +153,7 @@ priv fn batch(matches: cli.Matches, files: Vec<str>, opts: Settings, mode: cli_c
     fails { RunError, Cancelled, std.sys.IoError } {
     let progress = open_progress(matches, files.len(), cancel)?
     let stdout = progress.stdout
+    let stderr = progress.stderr
     let results: Vec<FileResult> = []
     let status = 0u8
     let tools: Option<audio_metadata.Tools> = try { .Some(audio_tools(opts.action, flag(matches, "auto-install"), cancel)?) } catch {
@@ -205,7 +206,17 @@ priv fn batch(matches: cli.Matches, files: Vec<str>, opts: Settings, mode: cli_c
     if !dispose_progress(move progress) && status == 0 { status = 1 }
     if flag(matches, "json") {
         let state = if status == 0 { "success" } else { "error" }
+        let errors = ""
+        if status == 1 && opts.action == .Inspect && tools.is_some() && !stderr {
+            for result in results {
+                if result.error is .Some(message) {
+                    if !errors.is_empty() { errors.push("; ") }
+                    errors.push("${terminal(result.input_file)}: ${terminal(message)}")
+                }
+            }
+        }
         std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(Batch { status: state, results: move results })}\n")?
+        if !errors.is_empty() { std.sys.Stdio.eprintln("ERR: $errors") }
     } else {
         for result in results {
             if result.error is .Some(message) {

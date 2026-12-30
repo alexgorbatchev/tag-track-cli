@@ -137,7 +137,12 @@ priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settin
     if cancel.is_cancelled() { fail audio_metadata.Error.Cancelled }
     let token = audio_metadata.CancellationToken {}
     let source_info = try { std.sys.Fs.lstat(source)? } catch {
-        std.sys.IoError { kind: .NotFound, .. } => fail RunError { message: "Audio file not found. Check the path." },
+        std.sys.IoError { kind: .NotFound, .. } => {
+            let message = if settings.action == .Inspect && std.os.target() != .Windows {
+                "No such file or directory (os error 2)"
+            } else { "Audio file not found. Check the path." }
+            fail RunError { message }
+        },
         _ => ?,
     }
     if source_info.kind != .File { fail RunError { message: "Audio source must be a regular file" } }
@@ -160,7 +165,7 @@ priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settin
         (audio_metadata.Metadata {
             title: info.title.clone(), artist: info.artist.clone(), album: info.album.clone(), genre: info.genre.clone(),
             release_date: info.date.clone(), fetched_at: "0001-01-01T00:00:00Z",
-            provider: if settings.action == .Edit { "Existing Tags" } else { "Direct Artwork" },
+            provider: if settings.action == .Edit { "Existing tags" } else { "Direct Artwork" },
         }, .None, .Some((settings.comment ?? info.comment).clone()))
     }
     apply_overrides(mut metadata, settings)

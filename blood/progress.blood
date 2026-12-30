@@ -59,6 +59,7 @@ priv struct Progress {
     reporter: cli_event_stream.Reporter
     cancel: std.tasks.CancelSource
     stdout: bool = false
+    stderr: bool = false
     job_id: str = ""
     sequence: u64 = 0
     step: u64 = 0
@@ -81,8 +82,9 @@ priv fn open_progress(matches: cli.Matches, total: u64, operation: std.tasks.Can
         let target = cli_event_stream.Target.parse(address)?
         let job_id = value(matches, "job-id") ?? std.enc.hex_str(std.sys.Random.bytes(16)?)
         let stdout = target == .Stdout
+        let stderr = target == .Stderr || target == (cli_event_stream.Target.Fd { number: 2 })
         let reporter = cli_event_stream.Reporter.connect(target, operation)?
-        Progress { reporter: move reporter, cancel: move cancel, stdout, total, job_id: move job_id }
+        Progress { reporter: move reporter, cancel: move cancel, stdout, stderr, total, job_id: move job_id }
     } catch {
         std.tasks.Cancelled {} => fail Cancelled {},
         _ => fail RunError { message: "Could not connect progress destination $address" },

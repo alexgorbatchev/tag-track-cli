@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-14 10:03
-last_modified: 2026-12-23 14:00
+last_modified: 2026-12-29 15:59
 status: current
 ---
 
@@ -44,7 +44,7 @@ Human full updates print `  - matched: "<artist> - <title>" (<album>, <year>)`, 
 
 `--json` prints one object. File commands print `{"status":"success|error","results":[...]}` with one result per input in order: `input_file`, `output_file` when written, `status` (`success` or `error`), `error`, `inspection` for inspect, `metadata` for update and embed, and `dry_run` when true. `metadata` holds title, artist, album, genre, releaseYear, source, fetchedAt (the year 1 when nothing was looked up) and available comment, releaseDate, coverArtUrl, audioSourceUrl and lookup. `lookup` is present after an identification: `audio` (the recording was recognized), `text` (a text search found the name), `no_match` (every usable service answered and none knows it) or `failed` (nothing was found and a service could not answer). The last two keep the file name as the identity. `inspection` holds path, filename, format, codec, duration (nanoseconds), duration_seconds, bit_rate_kbps, sample_rate_hz, channels, has_artwork, is_square_artwork and available title, artist, album, date, genre, comment, artwork_width, artwork_height and raw_tags (lowercase names of container and audio-stream tags). Failures before processing, such as missing inputs, tools or an unreachable progress target, are reported for every file. Dependency commands print `status` (`ok` or `error`), `dependencies` (name, minVersion, detectedVersion, installed, satisfied, error), `changed` and `error`. `self upgrade` prints `status` (`ok`, `current` or `error`), `version` and `error`.
 
-JSON and progress paths keep filesystem values; text folds home paths to `~`. Human terminal progress uses stderr. Verbose mode prints processing paths and metadata providers on stderr, except with stdout/stderr event targets. The command's error prints once on stderr with `ERR:`. Batches continue after individual file failures and return failure while retaining successful outputs.
+JSON and progress paths keep filesystem values; text folds home paths to `~`. Human terminal progress uses stderr. Verbose mode prints processing paths and metadata providers on stderr, except with stdout/stderr event targets. The command's error prints once on stderr with `ERR:`. On the Blood branch, JSON inspection summarizes per-file errors on stderr unless stderr carries progress events. A no-lookup edit reports `Existing tags` as its metadata source. Batches continue after individual file failures and return failure while retaining successful outputs.
 
 Exit 0 means success/help/version; exit 1 means execution, option, dependency, transport or batch failure; exit 130 means SIGINT/SIGTERM or operation cancellation. Command-line syntax errors use exit 2 and print no JSON. Cancellation stops pending stdin, subprocess and network work and reports the unfinished files. A failure after an output commit can leave that successful output in place; inspect it before retrying.
 

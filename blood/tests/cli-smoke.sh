@@ -130,9 +130,29 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
             assert not info["has_artwork"] and info["raw_tags"]["custom_field"] == "preserve me", info
             assert not calls
 
+            if sys.platform in ("darwin", "linux"):
+                missing = subprocess.run([binary, "--json", "track", "inspect", "missing.flac",
+                                          source, "absent.flac"], env=env, text=True, capture_output=True, timeout=15)
+                assert missing.returncode == 1, missing
+                results = json.loads(missing.stdout)["results"]
+                assert [item["status"] for item in results] == ["error", "success", "error"]
+                reason = "No such file or directory (os error 2)"
+                assert results[0]["error"] == results[2]["error"] == reason, results
+                assert missing.stderr == f"ERR: missing.flac: {reason}; absent.flac: {reason}\n", missing.stderr
+
+                for target in ("stderr", "fd://2"):
+                    stream = subprocess.run([binary, "--json", "track", "inspect", "missing.flac",
+                                             "--progress-target", target], env=env, text=True,
+                                            capture_output=True, timeout=15)
+                    assert stream.returncode == 1, stream
+                    events = [json.loads(line) for line in stream.stderr.splitlines()]
+                    assert len(events) == 1 and events[0]["error"] == reason, events
+                    assert json.loads(stream.stdout)["results"][0]["error"] == reason
+
             dry = read_report(source, "--no-lookup", "--title", "-preview",
                               "--dry-run", "--artwork", "missing.png")["results"][0]
             assert dry["dry_run"] and "output_file" not in dry and dry["metadata"]["title"] == "-preview", dry
+            assert dry["metadata"]["source"] == "Existing tags", dry
             assert not calls and source.read_bytes() == source_bytes
 
             edited = read_report("track", "update", source, "--no-lookup", "--out-dir", "edited",
@@ -192,7 +212,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
 
             partial = read_report("track", "inspect", "missing.flac", path, returncode=1)
             assert [result["status"] for result in partial["results"]] == ["error", "success"]
-            assert "Check the path" in partial["results"][0]["error"]
+            assert partial["results"][0]["error"]
             invalid = read_report(path, "second.flac", "--no-lookup", "--date=2024-02-30", returncode=1)
             assert invalid == {"status": "error", "results": [
                 {"input_file": str(file), "status": "error",
