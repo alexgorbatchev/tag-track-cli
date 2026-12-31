@@ -1,99 +1,224 @@
 namespace tag_track_cli
 
-@derive(std.Json)
-priv struct ToolReport {
-    name: str
-    status: str
-    minimum: str
-    @std.Json(omit_empty)
-    version: Option<str>
-    @std.Json(omit_empty)
-    path: Option<str>
-}
-
-@derive(std.Json)
-priv struct DependencyReport { status: str, dependencies: Vec<ToolReport> }
-
 priv fn dependency(name: str) -> cli_deps.Dependency {
     cli_deps.Dependency { name: name.clone(), minimum: "4.4", version_args: ["-version"], installer: .Package { name: "ffmpeg" } }
 }
 
 priv fn managed_dir() -> str needs { std.sys.Env } fails { RunError } {
     try { cli_deps.managed_bin_dir("tag-track")? } catch {
-        _ => fail RunError { message: "Could not resolve the tag-track dependency directory" },
+        _ => fail RunError { message: "could not resolve the tag-track dependency directory" },
     }
 }
 
-priv fn audio_tools(action: Action, auto_install: bool, cancel: std.tasks.CancelSource) -> audio_metadata.Tools
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { RunError, Cancelled } {
-    let directory = managed_dir()?
-    let tools = audio_metadata.Tools {}
-    let names: Vec<str> = if action == .Inspect { ["ffprobe"] } else { ["ffprobe", "ffmpeg"] }
-    for name in names {
-        let tool = dependency(name)
-        let report = try { cli_deps.verify(tool, directory, .Some(cancel))? } catch {
-            cli_deps.Error.Cancelled => fail Cancelled {},
-            _ => fail RunError { message: "Could not prepare $name. Run tag-track dependencies check." },
-        }
-        if auto_install && !report.satisfied() {
-            report = try { cli_deps.install(tool, directory, .AllowInstall, .Some(cancel))? } catch {
-                cli_deps.Error.Cancelled => fail Cancelled {},
-                _ => fail RunError { message: "Could not prepare $name. Run tag-track dependencies check." },
-            }
-        }
-        if !report.satisfied() { fail RunError { message: "$name 4.4 or newer is required. Run tag-track dependencies install." } }
-        if name == "ffprobe" { tools.ffprobe = report.path ?? name.clone() }
-        else { tools.ffmpeg = report.path ?? name.clone() }
+@derive(std.Json)
+priv struct DependencyRecord {
+    name: str
+    @std.Json(rename: "minVersion")
+    minimum: str
+    @std.Json(rename: "detectedVersion")
+    detected: str
+    installed: bool
+    satisfied: bool
+    @std.Json(omit_empty)
+    error: str
+}
+
+@derive(std.Json)
+priv struct DependencyOutcome {
+    status: str = "ok"
+    dependencies: Vec<DependencyRecord> = []
+    changed: Vec<str> = []
+    @std.Json(omit_empty)
+    error: str = ""
+}
+
+priv fn install_address(name: str) -> str { "https://ffmpeg.org/download.html" }
+
+/// A tool's state, with the reason it falls short worded as the released CLI reports it.
+priv fn dependency_record(report: cli_deps.Report, agent: bool) -> DependencyRecord {
+    let name = report.name.clone()
+    let version = (report.version ?? "").clone()
+    let error = if report.satisfied() {
+        ""
+    } else if report.path.is_none() {
+        let hint = if agent { "version ${report.minimum} or newer" } else { install_address(name) }
+        "$name is missing in PATH; install $hint"
+    } else if version.is_empty() {
+        "could not parse $name version output"
+    } else {
+        "version $version is below required minimum ${report.minimum}"
     }
+    DependencyRecord {
+        name: move name, minimum: report.minimum.clone(), detected: move version,
+        installed: report.path.is_some(), satisfied: report.satisfied(), error: move error,
+    }
+}
+
+/// A tool as the released CLI names it in an unsatisfied-dependency message.
+priv fn summary(report: cli_deps.Report) -> str {
+    let found = (report.version ?? "").clone()
+    if report.path.is_some() && !found.is_empty() {
+        "${report.name} (installed $found, required >= ${report.minimum})"
+    } else {
+        "${report.name} (not installed, required >= ${report.minimum})"
+    }
+}
+
+priv fn probe(name: str, directory: str, cancel: std.tasks.CancelSource) -> cli_deps.Report
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Cancelled, RunError } {
+    try { cli_deps.verify(dependency(name), directory, .Some(cancel))? } catch {
+        cli_deps.Error.Cancelled => fail Cancelled {},
+        err => fail RunError { message: "$name: $err" },
+    }
+}
+
+/// Installs or updates one tool, returning why it could not.
+priv fn change(name: str, update: bool, directory: str, cancel: std.tasks.CancelSource) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Cancelled } {
+    try {
+        if update {
+            let _ = cli_deps.update(dependency(name), directory, .AllowInstall, .Some(cancel))?
+        } else {
+            let _ = cli_deps.install(dependency(name), directory, .AllowInstall, .Some(cancel))?
+        }
+        ""
+    } catch {
+        cli_deps.Error.Cancelled => fail Cancelled {},
+        cli_deps.Error.UnsupportedPlatform | cli_deps.Error.Missing { .. } => "no supported package manager for \"ffmpeg\"",
+        std.sys.IoError { kind, .. } => os_error(kind),
+        err => "$err",
+    }
+}
+
+/// The verified audio tools, installing missing ones when consent allows.
+priv fn audio_tools(auto_install: bool, mode: cli_command_kit.Mode, cancel: std.tasks.CancelSource) -> audio_metadata.Tools
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { RunError, Cancelled, std.sys.IoError } {
+    let directory = managed_dir()?
+    let names: Vec<str> = ["ffmpeg", "ffprobe"]
+    let reports: Vec<cli_deps.Report> = []
+    let failed: Vec<str> = []
+    for name in names {
+        let report = probe(name, directory, cancel)?
+        if !report.satisfied() { failed.push(summary(report)) }
+        reports.push(move report)
+    }
+    if !failed.is_empty() {
+        let missing = std.text.join(failed, ", ")
+        let accepted = auto_install
+        if !accepted && mode == .Human && std.sys.Stdio.is_tty(0) {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("Missing required dependencies: $missing. Install them? [Y/n] ")?
+            let answer = stdin_line(cancel)?
+            accepted = answer is "" | "y" | "yes"
+        }
+        if !accepted {
+            fail RunError { message: "required dependencies: $missing. Run tag-track dependencies install or pass --auto-install" }
+        }
+        for i in 0u64..names.len() {
+            if reports[i].satisfied() { continue }
+            let problem = change(names[i], false, directory, cancel)?
+            if !problem.is_empty() { fail RunError { message: "install ${names[i]}: $problem" } }
+            reports[i] = probe(names[i], directory, cancel)?
+            if !reports[i].satisfied() { fail RunError { message: "audio tools remain unavailable or outdated after installation" } }
+        }
+    }
+    let tools = audio_metadata.Tools {}
+    tools.ffmpeg = (reports[0].path ?? "ffmpeg").clone()
+    tools.ffprobe = (reports[1].path ?? "ffprobe").clone()
     move tools
 }
 
-priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, action: str, cancel: std.tasks.CancelSource) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
-    fails { RunError, Cancelled, std.sys.IoError } {
-    let names = cli.texts(matches, cmd, "operands")
-    if names.is_empty() { names.push("ffmpeg"); names.push("ffprobe") }
-    for name in names {
-        if !(name is "ffmpeg" | "ffprobe") { fail RunError { message: "Unknown dependency $name. Choose ffmpeg or ffprobe." } }
-    }
-    let dir = managed_dir()?
-    let reports: Vec<ToolReport> = []
-    let ok = true
-    let updated = false
-    for name in names {
-        let report = try {
-            if action == "update" && !updated {
-                let report = cli_deps.update(dependency(name), dir, .AllowInstall, .Some(cancel))?
-                updated = true
-                move report
-            } else if action == "install" {
-                cli_deps.ensure(dependency(name), dir, .AllowInstall, .Some(cancel))?
-            } else { cli_deps.verify(dependency(name), dir, .Some(cancel))? }
-        } catch {
-            cli_deps.Error.Cancelled => fail Cancelled {},
-            _ => fail RunError { message: "Could not $action $name" },
+priv fn dependency_command(action: str, names: Vec<str>, machine: bool, mode: cli_command_kit.Mode,
+    cancel: std.tasks.CancelSource) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let result = DependencyOutcome {}
+    let agent = mode == .Agent
+    let changing = action != "check"
+    try {
+        let directory = managed_dir()?
+        if changing {
+            let update = action == "update"
+            let requested = names.clone()
+            if requested.is_empty() {
+                for name in ["ffmpeg", "ffprobe"] {
+                    if update || !probe(name, directory, cancel)?.satisfied() { requested.push(name.clone()) }
+                }
+            }
+            let problems: Vec<str> = []
+            for name in requested {
+                if !(name is "ffmpeg" | "ffprobe") {
+                    problems.push("$action $name: unknown dependency \"$name\"")
+                    continue
+                }
+                let problem = change(name, update, directory, cancel)?
+                if problem.is_empty() { result.changed.push(name.clone()) }
+                else { problems.push("$action $name: $problem") }
+            }
+            result.error = std.text.join(problems, "; ")
         }
-        if !report.satisfied() { ok = false }
-        let state = match report.status {
-            .Missing => "missing",
-            .Unreadable => "unreadable",
-            .Outdated => "outdated",
-            .Ready => "ready",
+        if machine || !changing {
+            let failed: Vec<str> = []
+            for name in ["ffmpeg", "ffprobe"] {
+                let report = probe(name, directory, cancel)?
+                if !report.satisfied() { failed.push(summary(report)) }
+                result.dependencies.push(dependency_record(report, agent))
+            }
+            if result.error.is_empty() && !failed.is_empty() {
+                result.error = "required dependencies: ${std.text.join(failed, ", ")}"
+            }
         }
-        reports.push(ToolReport {
-            name: name.clone(), status: state, minimum: report.minimum.clone(),
-            version: report.version.clone(), path: report.path.clone(),
-        })
+    } catch {
+        Cancelled {} => return fatal("operation cancelled", 130),
+        RunError { message } => return fatal(message, 1),
     }
-    if cancel.is_cancelled() { fail Cancelled {} }
-    if flag(matches, "json") {
-        let report = DependencyReport { status: if ok { "success" } else { "error" }, dependencies: move reports }
-        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n")?
+    if !result.error.is_empty() { result.status = "error" }
+    if machine {
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n")?
+    } else if changing {
+        if result.error.is_empty() {
+            let done = if action == "install" { "installed" } else { "updated" }
+            std.sys.Stdio.write_out_no_sigpipe(if result.changed.is_empty() { "All dependencies are already satisfied.\n" }
+                else { "Successfully $done: ${std.text.join(result.changed, ", ")}\n" })?
+        }
     } else {
-        for report in reports {
-            let line = "${report.name}: ${report.status} ${report.version ?? ""}"
-            std.sys.Stdio.write_out_no_sigpipe("${line.trim_end()}\n")?
+        let output = ""
+        for record in result.dependencies {
+            let name = record.name
+            let found = record.detected
+            let minimum = record.minimum
+            let reason = cli_command_kit.display_message(record.error)
+            output.push(if agent {
+                if record.satisfied { "$name: ok (version $found, min $minimum)\n" }
+                else if !record.installed { "$name: missing\n" }
+                else { "$name: fail (version $found, min $minimum)\n" }
+            } else if record.satisfied {
+                "$name: $found (min $minimum) [OK]\n"
+            } else if !record.installed {
+                "$name: missing in $$PATH [FAIL] - $reason\n"
+            } else {
+                "$name: $found (min $minimum) [FAIL] - $reason\n"
+            })
         }
+        if agent {
+            output.push(if result.error.is_empty() { "status: ok\n" }
+                else { "status: error\nerror: ${cli_command_kit.display_message(result.error)}\n" })
+        } else if result.error.is_empty() {
+            output.push("\nAll dependencies met.\n")
+        }
+        std.sys.Stdio.write_out_no_sigpipe(output)?
     }
-    if ok { 0 } else { 1 }
+    if result.error.is_empty() { 0 } else { fatal(result.error, 1) }
+}
+
+/// One answer typed at a prompt, without blocking cancellation.
+priv fn stdin_line(cancel: std.tasks.CancelSource) -> str needs { std.os.Libc } fails { Cancelled, std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    while input.len() < 64 {
+        if cancel.is_cancelled() { fail Cancelled {} }
+        let done = try { std.sys.read_fd_within(0, "stdin", mut input, 50_000_000, false)? == 0 } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => false,
+            error => fail error,
+        }
+        if done || std.bytes.find_byte(input.view_of(), 0, input.len(), 10u8) < input.len() { break }
+    }
+    std.text.ascii_lower_str(std.bytes.Bytes.into_str_lossy(move input).trim())
 }

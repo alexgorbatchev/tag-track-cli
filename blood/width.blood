@@ -1,0 +1,11 @@
+namespace tag_track_cli
+
+/// `COLUMNS`, else the terminal's width, else zero.
+priv fn terminal_width() -> u64 needs { std.os.Libc, std.sys.Env } {
+    let requested = try { std.num.parse_u64(std.sys.Env.var("COLUMNS") ?? "")? } catch { std.Malformed {} | std.Overflow {} => 0 }
+    if requested > 0 { return requested }
+    for fd in [1i32, 2i32, 0i32] {
+        if (try std.os.term_winsize(fd)) is .Ok(size) { return size.cols.to_u64() }
+    }
+    0
+}

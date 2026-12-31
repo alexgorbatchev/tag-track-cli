@@ -16,7 +16,7 @@ priv fn paths_from_text(text: str) -> Vec<str> needs { std.sys.Env } fails { Run
     let results: Vec<str> = []
     for line in text.split("\n") {
         let path = line.trim()
-        if path.len() > 65536 { fail RunError { message: "Input path line exceeds 64 KiB" } }
+        if path.len() > 65536 { fail RunError { message: "input path line exceeds 64 KiB" } }
         if path.is_empty() || path == "DONE:" || path == "output:" { continue }
         if path.starts_with("DONE: ") || path.starts_with("output: ") {
             let at = if path.starts_with("DONE: ") { 6u64 } else { 8u64 }
@@ -39,7 +39,7 @@ priv fn stdin_paths(cancel: std.tasks.CancelSource) -> Vec<str> needs { std.sys.
     let limit = 8 * 1024 * 1024u64
     if std.os.target() is .Windows {
         while std.sys.Stdio.read_in_max(mut bytes, limit + 1 - bytes.len())? > 0 {
-            if bytes.len() > limit { fail RunError { message: "Stdin paths exceed 8 MiB" } }
+            if bytes.len() > limit { fail RunError { message: "stdin exceeds 8 MiB" } }
         }
     } else {
         while true {
@@ -51,30 +51,23 @@ priv fn stdin_paths(cancel: std.tasks.CancelSource) -> Vec<str> needs { std.sys.
                 _ => ?,
             }
             if size == 0 { break }
-            if bytes.len() > limit { fail RunError { message: "Stdin paths exceed 8 MiB" } }
+            if bytes.len() > limit { fail RunError { message: "stdin exceeds 8 MiB" } }
         }
     }
     let text = try { std.text.from_utf8_slice(bytes.view_of())? } catch {
-        std.Malformed { .. } => fail RunError { message: "Stdin paths must be valid UTF-8" },
+        std.Malformed { .. } => fail RunError { message: "stdin paths must use UTF-8; pass native paths as file arguments" },
     }
     paths_from_text(text)?
 }
 
-priv fn paths(matches: cli.Matches, command: cli.CmdId, cancel: std.tasks.CancelSource) -> Vec<str>
+priv fn input_paths(given: Vec<str>, cancel: std.tasks.CancelSource) -> Vec<str>
     needs { std.sys.Env, std.sys.Stdio, std.os.Libc }
     fails { RunError, Cancelled, std.sys.IoError } {
-    let files = cli.texts(matches, command, "operands")
-    if files.is_empty() && !std.sys.Stdio.is_tty(0) { return stdin_paths(cancel)? }
-    let loaded = false
+    let piped = given.len() == 1 && given[0] == "-"
+    if piped || (given.is_empty() && !std.sys.Stdio.is_tty(0)) { return stdin_paths(cancel)? }
     let paths: Vec<str> = []
-    for path in files {
-        if path == "-" {
-            if !loaded {
-                loaded = true
-                let piped = stdin_paths(cancel)?
-                for name in piped { paths.push(name.clone()) }
-            }
-        } else { paths.push(expand_home(path)) }
+    for path in given {
+        if !path.is_empty() && path != "-" { paths.push(expand_home(path)) }
     }
     move paths
 }
@@ -90,55 +83,99 @@ priv fn valid_date(date: str) -> bool {
     try { let _ = std.time.parse_rfc3339("${full}T00:00:00Z")?; true } catch { std.Malformed { .. } => false }
 }
 
-priv fn settings(matches: cli.Matches, command: str) -> Settings needs { std.sys.Env } fails { RunError } {
-    let action: Action = if command == "inspect" { .Inspect }
-        else if command == "embed" { .Artwork }
-        else if flag(matches, "no-lookup") { .Edit }
+priv struct Args {
+    command: str
+    parent: str
+    values: Map<str, str>
+}
+
+priv fn option(args: Args, name: str) -> Option<str> { args.values.lookup(name.clone()) }
+
+priv fn flag(args: Args, name: str) -> bool { args.values.contains(name.clone()) }
+
+priv fn words(args: Args, name: str) -> Vec<str> {
+    if option(args, name) is .Some(joined) { joined.split("\0") } else { [] }
+}
+
+priv fn nonblank(args: Args, name: str) -> Option<str> {
+    if option(args, name) is .Some(text) && !text.trim().is_empty() { .Some(move text) } else { .None }
+}
+
+/// The options of one run, rejecting those no file could be processed with.
+priv fn settings(args: Args, inspect: bool, cover: Option<str>) -> Settings needs { std.sys.Env } fails { RunError } {
+    let action: Action = if inspect { .Inspect }
+        else if args.command == "embed" { .Artwork }
+        else if flag(args, "no-lookup") { .Edit }
         else { .Update }
-    let cover = value(matches, "artwork") ?? ""
+    let tags = action != .Artwork
     let opts = Settings {
-        action, artist: value(matches, "artist"), title: value(matches, "title"), album: value(matches, "album"),
-        date: value(matches, "date"), genre: value(matches, "genre"), comment: value(matches, "comment"),
-        artwork: if cover.is_empty() { .None } else { .Some(expand_home(cover)) },
-        source_url: value(matches, "source-url"), out_dir: if value(matches, "out-dir") is .Some(dir) && !dir.is_empty() { .Some(expand_home(dir)) } else { .None },
-        in_place: flag(matches, "in-place"), dry_run: flag(matches, "dry-run"), refresh: flag(matches, "refresh"),
-        no_cache: flag(matches, "no-cache"), prepared_artwork: flag(matches, "prepared-artwork"),
+        action,
+        artwork: if cover is .Some(location) { .Some(expand_home(location)) } else { .None },
+        out_dir: if option(args, "out-dir") is .Some(dir) && !dir.is_empty() { .Some(expand_home(dir)) } else { .None },
+        in_place: flag(args, "in-place"), refresh: flag(args, "refresh"), no_cache: flag(args, "no-cache"),
+        prepared_artwork: !tags && flag(args, "prepared-artwork"),
     }
-    if opts.action == .Edit && opts.source_url.is_some() {
-        fail RunError { message: "--source-url requires online metadata lookup" }
+    if tags {
+        opts.dry_run = flag(args, "dry-run")
+        opts.artist = option(args, "artist")
+        opts.title = option(args, "title")
+        opts.album = option(args, "album")
+        opts.date = option(args, "date")
+        opts.genre = option(args, "genre")
+        opts.comment = option(args, "comment")
+        opts.source_url = nonblank(args, "source-url")
     }
-    if opts.action == .Artwork && opts.artwork.is_none() { fail RunError { message: "Provide --artwork or --url" } }
-    if opts.prepared_artwork && opts.action != .Artwork {
-        fail RunError { message: "Use --prepared-artwork with artwork embed" }
+    if action == .Artwork && opts.artwork.is_none() {
+        fail RunError { message: "must specify artwork with --artwork <url|path> or --url <url>" }
     }
-    if opts.action == .Artwork {
-        opts.title = .None
-        opts.artist = .None
-        opts.album = .None
-        opts.genre = .None
-        opts.comment = .None
-        opts.date = .None
-        opts.source_url = .None
-        opts.dry_run = false
+    if action == .Edit && option(args, "source-url").is_some() {
+        fail RunError { message: "--source-url records lookup provenance and cannot be combined with --no-lookup" }
     }
     let date = opts.date ?? ""
-    if !valid_date(date) { fail RunError { message: "date ${std.json.encode(date)} must be YYYY, YYYY-MM or YYYY-MM-DD" } }
+    if !valid_date(date) { fail RunError { message: "date ${quoted(date)} must be YYYY, YYYY-MM or YYYY-MM-DD" } }
     move opts
 }
 
-priv fn resolver(tools: audio_metadata.Tools, opts: Settings) -> audio_metadata.Resolver needs { std.sys.Env } {
+/// `--url` and `--artwork` name the same cover; on `artwork embed` the later one wins.
+priv fn requested_cover(args: Args, argv: Vec<str>) -> Option<str> {
+    let artwork = nonblank(args, "artwork")
+    if args.command != "embed" { return move artwork }
+    let url = nonblank(args, "url")
+    if url.is_none() { return move artwork }
+    if artwork.is_none() { return move url }
+    let url_last = false
+    for word in argv {
+        if word == "--url" || word.starts_with("--url=") { url_last = true }
+        if word == "--artwork" || word.starts_with("--artwork=") { url_last = false }
+    }
+    if url_last { move url } else { move artwork }
+}
+
+priv fn cache_root() -> str needs { std.sys.Env } fails { RunError } {
+    let configured = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    if !configured.is_empty() { return std.path.join(configured, "tag-track") }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let base = match std.os.target() {
+        .MacOs => if home.is_empty() { "" } else { std.path.join(home, "Library/Caches") },
+        .Windows => std.sys.Env.var("LOCALAPPDATA") ?? "",
+        _ => if home.is_empty() { "" } else { std.path.join(home, ".cache") },
+    }
+    if base.is_empty() { fail RunError { message: "cache directory unavailable" } }
+    std.path.join(base, "tag-track")
+}
+
+priv fn resolver(tools: audio_metadata.Tools, cache: str) -> audio_metadata.Resolver needs { std.sys.Env } {
     let endpoints = audio_metadata.Endpoints {}
     if std.sys.Env.var("TAG_TRACK_ITUNES_URL") is .Some(url) { endpoints.itunes = url.clone() }
     if std.sys.Env.var("TAG_TRACK_MUSICBRAINZ_URL") is .Some(url) { endpoints.musicbrainz = url.clone() }
     if std.sys.Env.var("TAG_TRACK_COVERS_URL") is .Some(url) { endpoints.covers = url.clone() }
     if std.sys.Env.var("TAG_TRACK_ACOUSTID_URL") is .Some(url) { endpoints.acoustid = url.clone() }
     endpoints.shazam_recognition = std.sys.Env.var("TAG_TRACK_SHAZAM_URL")
-    let home = std.sys.Env.var("HOME") ?? ""
-    let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? (if home.is_empty() { "" } else { std.path.join(home, ".cache") })
     audio_metadata.Resolver {
-        tools: tools.clone(), endpoints: move endpoints, user_agent: "tag-track/1.6.0 (Blood)",
+        tools: tools.clone(), endpoints: move endpoints,
+        user_agent: "tag-track/$VERSION (https://github.com/alexgorbatchev/tag-track-cli)",
         acoustid_client: std.sys.Env.var("ACOUSTID_CLIENT") ?? "",
-        cache: audio_metadata.Cache { root: if opts.no_cache || cache.is_empty() { "" } else { std.path.join(cache, "tag-track") } },
+        cache: audio_metadata.Cache { root: cache.clone() },
     }
 }
 
@@ -146,146 +183,235 @@ priv fn failed(path: str, message: str) -> FileResult {
     FileResult { input_file: path.clone(), status: "error", error: .Some(message.clone()) }
 }
 
-priv fn batch(matches: cli.Matches, files: Vec<str>, opts: Settings, mode: cli_command_kit.Mode,
-    cancel: std.tasks.CancelSource) -> u8
-    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
-        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.tasks.Tasks }
-    fails { RunError, Cancelled, std.sys.IoError } {
-    let progress = open_progress(matches, files.len(), cancel)?
-    let stdout = progress.stdout
-    let stderr = progress.stderr
-    let results: Vec<FileResult> = []
-    let status = 0u8
-    let tools: Option<audio_metadata.Tools> = try { .Some(audio_tools(opts.action, flag(matches, "auto-install"), cancel)?) } catch {
-        Cancelled {} => {
-            status = 130
-            for path in files { results.push(failed(path, "Cancelled")) }
-            .None
-        },
-        RunError { message } => {
-            status = if cancel.is_cancelled() { 130 } else { 1 }
-            let error = if status == 130 { "Cancelled" } else { move message }
-            for path in files { results.push(failed(path, error)) }
-            .None
-        },
+@derive(Copy, Eq)
+priv enum Format { Human, Agent, Json, Silent }
+
+/// Prints each file's result as it arrives, or collects them all for one JSON batch.
+priv struct Report {
+    format: Format
+    results: Vec<FileResult> = []
+    errors: Vec<str> = []
+}
+
+priv fn report_failure(mut report: Report, path: str, verb: str, message: str)
+    needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let shown = cli_command_kit.display_message(path)
+    report.errors.push(if path.is_empty() { message.clone() } else { "$shown: $message" })
+    let text = cli_command_kit.display_message(message)
+    match report.format {
+        .Json => report.results.push(failed(path, message)),
+        .Agent => std.sys.Stdio.write_out_no_sigpipe("file: $shown\nstatus: error\nerror: $text\n")?,
+        .Human => std.sys.Stdio.write_out_no_sigpipe("[ERROR] $verb $shown: $text\n")?,
+        .Silent => {},
     }
-    if tools is .Some(tools) {
-        let providers = resolver(tools, opts)
-        for path in files {
-            if status == 130 { results.push(failed(path, "Cancelled")); continue }
-            progress.step += 1
-            if flag(matches, "verbose") {
-                let operation = if opts.dry_run { "Previewing" } else if opts.action == .Inspect { "Inspecting" } else { "Tagging" }
-                std.sys.Stdio.eprintln("$operation ${terminal(path)}")
-            }
-            let result = try {
-                process(path, providers, opts, mut progress, cancel)?
-            } catch {
-                audio_metadata.Error.Cancelled => {
-                    status = 130
-                    failed(path, "Cancelled")
-                },
-                audio_metadata.Error.Collision { path: target } => failed(path, "Destination already exists: $target"),
-                audio_metadata.Error.Invalid { message } | audio_metadata.Error.Tool { message } |
-                    audio_metadata.Error.Provider { message } | RunError { message } => failed(path, message),
-                audio_metadata.Error.NoMatch => failed(path, "No metadata found"),
-                std.sys.IoError { kind, .. } => failed(path, kind.message()),
-                regex.Refused { why, .. } => failed(path, "Could not parse track name or comment: $why"),
-            }
-            if result.error is .Some(message) {
-                if status == 0 { status = 1 }
-                try {
-                    emit(mut progress, Event { kind: "error", phase: "error", error: message.clone(),
-                        result: .Some(EventResult { path: path.clone(), status: "error" }) })?
-                } catch { RunError { message } => std.sys.Stdio.eprintln(terminal(message)) }
-            }
-            results.push(move result)
-        }
+}
+
+priv fn report_result(mut report: Report, move result: FileResult, settings: Settings)
+    needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    match report.format {
+        .Json => report.results.push(move result),
+        .Agent => std.sys.Stdio.write_out_no_sigpipe(render(result, settings, true))?,
+        .Human => std.sys.Stdio.write_out_no_sigpipe(render(result, settings, false))?,
+        .Silent => {},
     }
-    if cancel.is_cancelled() { status = 130 }
-    if !dispose_progress(move progress) && status == 0 { status = 1 }
-    if flag(matches, "json") {
-        let state = if status == 0 { "success" } else { "error" }
-        let errors = ""
-        if status == 1 && opts.action == .Inspect && tools.is_some() && !stderr {
-            for result in results {
-                if result.error is .Some(message) {
-                    if !errors.is_empty() { errors.push("; ") }
-                    errors.push("${terminal(result.input_file)}: ${terminal(message)}")
-                }
-            }
-        }
-        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(Batch { status: state, results: move results })}\n")?
-        if !errors.is_empty() { std.sys.Stdio.eprintln("ERR: $errors") }
-    } else {
-        for result in results {
-            if result.error is .Some(message) {
-                let detail = "${terminal(result.input_file)}: ${terminal(message)}"
-                std.sys.Stdio.eprintln(cli_command_kit.failure(mode, detail).text.trim_end())
-            } else {
-                let text = render(result, opts.action, mode)
-                if stdout { std.sys.Stdio.write_err_bytes_no_sigpipe(text)? }
-                else { std.sys.Stdio.write_out_no_sigpipe(text)? }
-            }
-        }
+}
+
+/// Prints the JSON batch and returns the failures, joined, when any file failed.
+priv fn report_finish(move report: Report) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let errors = std.text.join(report.errors, "; ")
+    if report.format == .Json {
+        let status = if report.errors.is_empty() { "success" } else { "error" }
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(Batch { status, results: move report.results })}\n")?
     }
+    move errors
+}
+
+priv fn fatal(message: str, status: u8) -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ERR: ${cli_command_kit.display_message(message)}")
     status
 }
 
-priv fn leaf_command(matches: cli.Matches) -> cli.CmdId {
-    let parent = cli.chosen(matches, cli.ROOT_CMD)
-    if parent == cli.ROOT_CMD || matches.spec.command_name(parent).is_empty() { return cli.ROOT_CMD }
-    cli.chosen(matches, parent)
+/// A failure before any file was processed is every file's failure.
+priv fn fail_all(format: Format, paths: Vec<str>, message: str, status: u8) -> u8
+    needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    if format == .Json {
+        let report = Report { format }
+        for path in paths { report_failure(mut report, path, "", message)? }
+        if paths.is_empty() { report_failure(mut report, "", "", message)? }
+        let _ = report_finish(move report)?
+    }
+    fatal(message, status)
 }
 
-priv fn run(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
-    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
-        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Signals, std.tasks.Tasks }
+priv fn inspect_files(format: Format, paths: Vec<str>, tools: audio_metadata.Tools, opts: Settings,
+    cancel: std.tasks.CancelSource) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError } {
-    let cmd = leaf_command(matches)
-    let name = matches.spec.command_name(cmd)
-    let cancel = std.tasks.CancelSource.new()
-    defer std.tasks.CancelSource.close(move cancel)
-    if std.os.target() is .Windows { return run_command(matches, mode, cmd, name, cancel)? }
-    let ready = std.sync.Channel.new<Result<(), std.sys.IoError>>(1)
-    defer std.sync.Channel.release(move ready)
-    let finished = std.tasks.CancelSource.new()
-    defer std.tasks.CancelSource.close(move finished)
-    scope {
-        let watch = fork { watch_cancellation(ready, cancel, finished) }
-        let result = try {
-            let started = try { ready.recv()? } catch {
-                _ => fail std.sys.IoError { kind: .Invalid, path: "signal watcher" },
-            }
-            started?
-            run_command(matches, mode, cmd, name, cancel)?
+    let report = Report { format }
+    for path in paths {
+        if cancel.is_cancelled() { return fail_all(format, paths, "cancelled", 130)? }
+        try {
+            // A missing or unreadable path is reported as itself, not as an ffprobe failure.
+            let _ = std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?
+            let info = audio_metadata.inspect(tools, path, audio_metadata.CancellationToken {}, .Some(cancel))?
+            report_result(mut report, inspected(path, info), opts)?
+        } catch {
+            audio_metadata.Error.Cancelled => return fail_all(format, paths, "cancelled", 130)?,
+            audio_metadata.Error.Tool { message } => report_failure(mut report, path, "Inspecting", tool_failure("ffprobe", message))?,
+            audio_metadata.Error.Invalid { message } | audio_metadata.Error.Provider { message } =>
+                report_failure(mut report, path, "Inspecting", message)?,
+            audio_metadata.Error.Collision { path: target } => report_failure(mut report, path, "Inspecting", collision(target))?,
+            audio_metadata.Error.NoMatch => report_failure(mut report, path, "Inspecting", "no metadata found")?,
+            std.sys.IoError { kind, .. } => report_failure(mut report, path, "Inspecting", os_error(kind))?,
         }
-        finished.cancel()
-        std.tasks.Task.join_ok(move watch)
-        result?
+    }
+    let errors = report_finish(move report)?
+    if errors.is_empty() { 0 } else { fatal(errors, 1) }
+}
+
+/// A failing tool's own words, named after the tool and without the protocol prefix it was given.
+priv fn tool_failure(program: str, message: str) -> str {
+    let text = message.trim()
+    if text.starts_with("could not execute ") || text.starts_with("$program ") { return text.clone() }
+    let detail = if text.starts_with("file:") { text[5..].clone() } else { text.clone() }
+    "$program: $detail"
+}
+
+priv fn collision(target: str) -> str { "destination already exists: $target" }
+
+/// One update run after everything that can fail for all files has succeeded.
+priv fn process_files(args: Args, format: Format, mode: cli_command_kit.Mode, paths: Vec<str>,
+    providers: audio_metadata.Resolver, opts: Settings, mut progress: Progress, cancel: std.tasks.CancelSource) -> u8
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
+        std.sys.Clock, std.sys.Random, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let diagnostics = !progress.stderr && format != .Silent
+    let verbose = flag(args, "verbose") && diagnostics
+    let verb = if opts.action == .Artwork { "Embedding artwork on" } else { "Tagging" }
+    let report = Report { format }
+    let fatal_message = ""
+    let status = 0u8
+    for index in 0u64..paths.len() {
+        let path = paths[index]
+        progress.step = index + 1
+        if verbose { std.sys.Stdio.eprintln("Processing: ${cli_command_kit.display_message(path)}") }
+        let problem = ""
+        let cancelled = false
+        let warning = ""
+        try {
+            let result = process(path, providers, opts, mut progress, cancel, mut warning)?
+            if diagnostics && !warning.is_empty() { std.sys.Stdio.eprintln("WARN: ${cli_command_kit.display_message(warning)}") }
+            if verbose && result.metadata is .Some(found) {
+                std.sys.Stdio.eprintln("Metadata source: ${cli_command_kit.display_message(found.source)}")
+            }
+            report_result(mut report, move result, opts)?
+        } catch {
+            audio_metadata.Error.Cancelled => cancelled = true,
+            audio_metadata.Error.Collision { path: target } => problem = collision(target),
+            audio_metadata.Error.Invalid { message } | audio_metadata.Error.Tool { message } |
+                audio_metadata.Error.Provider { message } | RunError { message } => problem = move message,
+            audio_metadata.Error.NoMatch => problem = "no metadata found",
+            std.sys.IoError { kind, .. } => problem = os_error(kind),
+            regex.Refused { why, .. } => problem = "could not parse the track name or comment: $why",
+        }
+        if cancelled || cancel.is_cancelled() && !problem.is_empty() {
+            cancelled = true
+            problem = "cancelled"
+        }
+        if problem.is_empty() { continue }
+        report_failure(mut report, path, verb, problem)?
+        // A cancelled run still tells its progress consumer how it ended.
+        let sent = try {
+            emit(mut progress, Event { kind: "error", phase: unfinished_phase(progress), error: problem.clone() })?
+            true
+        } catch { RunError { message } => { if !cancelled { problem = move message }; false } }
+        if cancelled || !sent {
+            for rest in index + 1..paths.len() { report_failure(mut report, paths[rest], verb, problem)? }
+            fatal_message = move problem
+            status = if cancelled { 130 } else { 1 }
+            break
+        }
+    }
+    let errors = report_finish(move report)?
+    if status != 0 { return fatal(fatal_message, status) }
+    if errors.is_empty() { 0 } else { fatal(errors, 1) }
+}
+
+priv fn os_error(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "No such file or directory (os error 2)",
+        .Denied => "Permission denied (os error 13)",
+        .Exists => "File exists (os error 17)",
+        .NotDir => "Not a directory (os error 20)",
+        .IsDir => "Is a directory (os error 21)",
+        .Other { code } => "${kind.message()} (os error $code)",
+        _ => kind.message(),
     }
 }
 
-priv fn run_command(matches: cli.Matches, mode: cli_command_kit.Mode, cmd: cli.CmdId, name: str,
-    cancel: std.tasks.CancelSource) -> u8
+priv fn upgrade(args: Args, mode: cli_command_kit.Mode) -> u8
+    needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let message = "Self-update is unavailable in this build without a Blood release channel."
+    if flag(args, "json") {
+        let result = UpgradeResult { version: VERSION, error: message.clone() }
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n")?
+    }
+    fatal(message, 1)
+}
+
+@derive(std.Json)
+priv struct UpgradeResult { status: str = "error", version: str, error: str }
+
+priv fn close_progress(move progress: Progress, status: u8) -> u8 needs { std.os.Libc, std.sys.Stdio } {
+    if !dispose_progress(move progress) && status == 0 { 1 } else { status }
+}
+
+priv fn run_files(args: Args, argv: Vec<str>, help: str, mode: cli_command_kit.Mode, cancel: std.tasks.CancelSource) -> u8
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
         std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.tasks.Tasks }
     fails { std.sys.IoError } {
-    let subject = matches.spec.command_name(cli.chosen(matches, cli.ROOT_CMD))
-    if subject == "dependencies" && (name is "check" | "install" | "update") {
-        return try { dependencies(matches, cmd, name, cancel)? } catch {
-            Cancelled {} => error_status(matches, mode, "Cancelled", 130),
-            RunError { message } => error_status(matches, mode, message, 1),
-            _ => ?,
+    let format: Format = if flag(args, "json") { .Json } else if mode == .Agent { .Agent } else { .Human }
+    let none: Vec<str> = []
+    let given = words(args, if args.command.is_empty() { "root-files" } else { "files" })
+    let paths = try { input_paths(given, cancel)? } catch {
+        RunError { message } => return fail_all(format, none, message, 1)?,
+        Cancelled {} => return fail_all(format, none, "cancelled", 130)?,
+        std.sys.IoError { kind, .. } => return fail_all(format, none, os_error(kind), 1)?,
+    }
+    if paths.is_empty() {
+        if format == .Json { return fail_all(format, paths, "at least one input file is required", 1)? }
+        std.sys.Stdio.write_out_no_sigpipe(help)?
+        return 0
+    }
+    let inspect = args.command == "inspect"
+    let opts = Settings { action: .Inspect }
+    if !inspect {
+        opts = try { settings(args, false, requested_cover(args, argv))? } catch {
+            RunError { message } => return fail_all(format, paths, message, 1)?,
         }
     }
-    if subject == "self" && name == "upgrade" {
-        return error_status(matches, mode, "The Blood rewrite has no published upgrade channel", 1)
+    let target = if inspect { "" } else { progress_address(args) }
+    try {
+        if !target.is_empty() { validate_target(target)? }
+    } catch { RunError { message } => return fail_all(format, paths, message, 1)? }
+    let prompt_mode = if format == .Json { cli_command_kit.Mode.Agent } else { mode }
+    let tools = try { audio_tools(flag(args, "auto-install"), prompt_mode, cancel)? } catch {
+        Cancelled {} => return fail_all(format, paths, "operation cancelled", 130)?,
+        RunError { message } => return fail_all(format, paths, message, 1)?,
+        std.sys.IoError { kind, .. } => return fail_all(format, paths, os_error(kind), 1)?,
     }
-    if name is "track" | "artwork" | "dependencies" | "self" {
-        return error_status(matches, mode, "Supply a subcommand. Run tag-track $name --help for commands.", 1)
+    if inspect { return inspect_files(format, paths, tools, opts, cancel)? }
+    let cache = try { cache_root()? } catch { RunError { message } => return fail_all(format, paths, message, 1)? }
+    let providers = resolver(tools, if opts.no_cache { "" } else { cache.clone() })
+    let progress = try { open_progress(args, target, paths.len(), cancel)? } catch {
+        Cancelled {} => return fail_all(format, paths, "cancelled", 130)?,
+        RunError { message } => return fail_all(format, paths, message, 1)?,
     }
-    run_files(matches, mode, cmd, name, cancel)?
+    let shown: Format = if format != .Json && progress.stdout { .Silent } else { format }
+    let outcome = try process_files(args, shown, mode, paths, providers, opts, mut progress, cancel)
+    let status = close_progress(move progress, if outcome is .Ok(code) { code } else { 1u8 })
+    let _ = outcome?
+    status
 }
 
 priv fn watch_cancellation(ready: std.sync.Channel<Result<(), std.sys.IoError>>,
@@ -304,48 +430,63 @@ priv fn watch_cancellation(ready: std.sync.Channel<Result<(), std.sys.IoError>>,
     }
 }
 
-priv fn run_files(matches: cli.Matches, mode: cli_command_kit.Mode, cmd: cli.CmdId, name: str,
-    cancel: std.tasks.CancelSource) -> u8
+priv fn run_command(args: Args, argv: Vec<str>, help: str, mode: cli_command_kit.Mode, cancel: std.tasks.CancelSource) -> u8
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
         std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.tasks.Tasks }
     fails { std.sys.IoError } {
-    let files = try { paths(matches, cmd, cancel)? } catch {
-        RunError { message } => return file_error_status(matches, mode, [], message, 1)?,
-        Cancelled {} => return file_error_status(matches, mode, [], "Cancelled", 130)?,
-        std.sys.IoError { kind, .. } => return file_error_status(matches, mode, [], kind.message(), 1)?,
+    if args.command == "dependencies" || args.parent == "dependencies" {
+        let action = if args.command == "dependencies" { "check" } else { args.command.clone() }
+        return dependency_command(action, words(args, "names"), flag(args, "json"), mode, cancel)?
     }
-    if files.is_empty() { return file_error_status(matches, mode, files, "at least one input file is required", 1)? }
-    let opts = try { settings(matches, name)? } catch {
-        RunError { message } => return file_error_status(matches, mode, files, message, 1)?,
+    if args.command is "track" | "artwork" | "self" {
+        std.sys.Stdio.write_out_no_sigpipe(help)?
+        return 0
     }
-    try { batch(matches, files, opts, mode, cancel)? } catch {
-        Cancelled {} => file_error_status(matches, mode, files, "Cancelled", 130)?,
-        RunError { message } => file_error_status(matches, mode, files, message, 1)?,
-        _ => ?,
+    if args.parent == "self" { return upgrade(args, mode)? }
+    run_files(args, argv, help, mode, cancel)?
+}
+
+priv fn run(args: Args, argv: Vec<str>, help: str, mode: cli_command_kit.Mode) -> u8
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
+        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Signals, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    if std.os.target() is .Windows { return run_command(args, argv, help, mode, cancel)? }
+    let ready = std.sync.Channel.new<Result<(), std.sys.IoError>>(1)
+    defer std.sync.Channel.release(move ready)
+    let finished = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move finished)
+    scope {
+        let watch = fork { watch_cancellation(ready, cancel, finished) }
+        let result = try {
+            let started = try { ready.recv()? } catch {
+                _ => fail std.sys.IoError { kind: .Invalid, path: "signal watcher" },
+            }
+            started?
+            run_command(args, argv, help, mode, cancel)?
+        }
+        finished.cancel()
+        std.tasks.Task.join_ok(move watch)
+        result?
     }
 }
 
-priv fn file_error_status(matches: cli.Matches, mode: cli_command_kit.Mode, files: Vec<str>, message: str, status: u8) -> u8
-    needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if !flag(matches, "json") { return error_status(matches, mode, message, status) }
-    let results: Vec<FileResult> = []
-    for path in files { results.push(failed(path, message)) }
-    if results.is_empty() { results.push(failed("", message)) }
-    let report = Batch { status: "error", results: move results }
-    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}
-")?
-    status
-}
-
-priv fn error_status(matches: cli.Matches, mode: cli_command_kit.Mode, message: str, status: u8) -> u8
-    needs { std.sys.Stdio } {
-    if flag(matches, "json") {
-        try {
-            let report = Batch { status: "error", error: message.clone() }
-            std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n")?
-        } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln(terminal(message)) }
-    } else { std.sys.Stdio.eprintln(cli_command_kit.failure(mode, terminal(message)).text.trim_end()) }
-    status
+priv fn install_skill(directory: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    // The released CLI creates the target directory before it looks for Git.
+    try { std.sys.Fs.make_dir_all(directory)? } catch {
+        std.sys.IoError { kind, .. } => return fatal(os_error(kind), 1),
+    }
+    if std.sys.which("git", .AllowScripts).is_none() { return fatal("cannot run Git: ${os_error(.NotFound)}", 1) }
+    try {
+        let installed = cli_command_kit.install_skill(skill_source(), PROGRAM, directory)?
+        std.sys.Stdio.write_out_no_sigpipe("installed: ${cli_command_kit.display_message(installed)}\n")?
+        0
+    } catch {
+        cli_command_kit.SetupError { message } => fatal(message, 1),
+        cli_command_kit.InstallError { message } => fatal(message, 1),
+        std.sys.IoError { kind, .. } => fatal(os_error(kind), 1),
+    }
 }
 
 pub fn main() -> u8 {
@@ -356,20 +497,32 @@ priv fn entry() -> u8
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
         std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } {
     let mode = cli_command_kit.mode_from_env()
-    let words = std.os.args()
-    if words.is_empty() && std.sys.Stdio.is_tty(0) { words.push("--help") }
-    let options = cli_command_kit.HelpOptions { width: cli_command_kit.terminal_width() }
-    let response = try {
-        match move cli_command_kit.parse(app()?, move words, mode, options) {
-            .Print { response } => response,
-            .Domain { matches } => {
-                return try { run(matches, mode)? } catch {
+    let tree = interface()
+    let argv = std.os.args()
+    let response = match cli_command_kit.parse_tree(tree, argv.view_of()) {
+        .Reject { text } => cli_command_kit.Response { text: text.clone(), code: 2 },
+        .Help { command } => cli_command_kit.success(cli_command_kit.tree_help(tree, command, mode, terminal_width())),
+        .Run { command, values } => {
+            let node = tree.commands[command]
+            let parent = if node.parent == 0 { "" } else { tree.commands[node.parent].name.clone() }
+            if values.contains("version") {
+                cli_command_kit.success("$VERSION\n")
+            } else if node.name == "completion" {
+                cli_command_kit.success(completion_script(values.lookup("shell") ?? ""))
+            } else if node.name == "skill" {
+                cli_command_kit.success(cli_command_kit.skill_instructions(skill_source(), PROGRAM))
+            } else if parent == "skill" {
+                return install_skill(values.lookup("dir") ?? "")
+            } else {
+                let name = if command == 0 { "" } else { node.name.clone() }
+                let help = cli_command_kit.tree_help(tree, command, mode, terminal_width())
+                let args = Args { command: move name, parent: move parent, values: values.clone() }
+                return try { run(args, argv, help, mode)? } catch {
                     std.sys.IoError { kind: .BrokenPipe, .. } => 1,
-                    std.sys.IoError { kind, .. } => error_status(matches, mode, kind.message(), 1),
+                    std.sys.IoError { kind, .. } => fatal(os_error(kind), 1),
                 }
-            },
-            .InstallSkill { source, cli_name, target } => cli_command_kit.install_response(source, cli_name, target, mode),
-        }
-    } catch { cli_command_kit.SetupError { message } => cli_command_kit.failure(mode, message) }
+            }
+        },
+    }
     cli_command_kit.write(response) ?? 1
 }

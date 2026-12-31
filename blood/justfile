@@ -18,6 +18,11 @@ test:
 
 smoke: build
     tests/cli-smoke.sh ./bin/tag-track
+    # Compare against a released binary when TAG_TRACK_RUST_CLI names one.
+    if [ -n "${TAG_TRACK_RUST_CLI:-}" ]; then \
+        python3 tests/argv.py "$TAG_TRACK_RUST_CLI" ./bin/tag-track tests/argv_spec.py && \
+        python3 tests/pipeline-parity.py "$TAG_TRACK_RUST_CLI" ./bin/tag-track; \
+    fi
 
 check: typecheck lint test smoke
 

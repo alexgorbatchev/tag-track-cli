@@ -1,0 +1,146 @@
+namespace tag_track_cli
+
+priv const PROGRAM: str = "tag-track"
+priv const VERSION: str = "1.6.0"
+
+priv fn skill_source() -> cli_command_kit.SkillSource {
+    cli_command_kit.SkillSource { repository: "alexgorbatchev/tag-track-cli", branch: "main" }
+}
+
+priv fn switch(id: str, short: str, help: str) -> cli_command_kit.TreeParam {
+    cli_command_kit.TreeParam { id: id.clone(), short: short.clone(), long: id.clone(), help: help.clone(), default: .Some("false") }
+}
+
+/// A value that may be empty or start with a hyphen, such as a track title.
+priv fn text_option(id: str, value_name: str, help: str) -> cli_command_kit.TreeParam {
+    cli_command_kit.TreeParam {
+        id: id.clone(), long: id.clone(), value_name: value_name.clone(), kind: "string", help: help.clone(),
+        allow_empty: true, allow_hyphen: true,
+    }
+}
+
+priv fn global(move param: cli_command_kit.TreeParam) -> cli_command_kit.TreeParam {
+    param.global = true
+    param
+}
+
+priv fn files(id: str) -> cli_command_kit.TreeParam {
+    cli_command_kit.TreeParam {
+        id: id.clone(), value_name: "FILE", kind: "path", multiple: true,
+        help: "Audio paths, or - to read newline-delimited paths from stdin",
+    }
+}
+
+priv fn destination(mut params: Vec<cli_command_kit.TreeParam>) {
+    let out_dir = text_option("out-dir", "DIRECTORY", "Save tagged copies here; default: each source directory")
+    out_dir.short = "o"
+    out_dir.kind = "path"
+    out_dir.allow_empty = false
+    params.push(move out_dir)
+    params.push(switch("in-place", "i", "Update files in their own directory and remove a renamed source"))
+}
+
+priv fn update_options(id: str) -> Vec<cli_command_kit.TreeParam> {
+    let params: Vec<cli_command_kit.TreeParam> = [files(id)]
+    destination(mut params)
+    for (name, help) in [
+        ("refresh", "Fetch fresh metadata and artwork and update cached results"),
+        ("no-cache", "Disable cached metadata and artwork, including for --refresh"),
+        ("no-lookup", "Skip online identification: write only the tags given as flags and keep every other tag, the artwork, the comment and the file name"),
+        ("dry-run", "Preview metadata without modifying audio files"),
+    ] { params.push(switch(name, "", help)) }
+    for (name, help) in [
+        ("artist", "Override artist"),
+        ("title", "Override track title"),
+        ("album", "Override album"),
+        ("date", "Override release date: YYYY, YYYY-MM or YYYY-MM-DD"),
+        ("genre", "Override genre"),
+        ("comment", "Set the user comment; empty clears it, omitted preserves it"),
+        ("source-url", "Record this source in provenance"),
+    ] { params.push(text_option(name, "VALUE", help)) }
+    let artwork = text_option("artwork", "IMAGE", "Embed artwork from an image path or HTTP(S) URL")
+    artwork.aliases = ["cover"]
+    params.push(move artwork)
+    params.push(text_option("progress-target", "URI", "Stream NDJSON to stdout, stderr, fd://, unix://, or tcp://"))
+    params.push(text_option("progress-socket", "PATH", "Stream NDJSON to a Unix socket or other progress target"))
+    move params
+}
+
+/// A command's own parameters followed by the global flags and help, as the released help lists them.
+priv fn with_globals(move params: Vec<cli_command_kit.TreeParam>, help: str) -> Vec<cli_command_kit.TreeParam> {
+    params.push(global(switch("version", "", "Print the raw version")))
+    params.push(global(switch("json", "", "Output structured results as JSON")))
+    params.push(global(switch("verbose", "v", "Show detailed progress")))
+    params.push(global(text_option("job-id", "ID", "Job ID included in progress events; generated when omitted")))
+    params.push(global(switch("auto-install", "", "Install missing tools without prompting")))
+    params.push(cli_command_kit.TreeParam { id: "help", short: "h", long: "help", help: help.clone() })
+    params
+}
+
+priv fn node(parent: u64, name: str, about: str, move params: Vec<cli_command_kit.TreeParam>) -> cli_command_kit.TreeCommand {
+    cli_command_kit.TreeCommand { name: name.clone(), about: about.clone(), parent, params }
+}
+
+priv fn group(parent: u64, name: str, about: str) -> cli_command_kit.TreeCommand {
+    let command = node(parent, name, about, with_globals([], "Print help"))
+    command.help_command = true
+    command
+}
+
+priv fn aliased(move command: cli_command_kit.TreeCommand, move aliases: Vec<str>) -> cli_command_kit.TreeCommand {
+    command.aliases = move aliases
+    command
+}
+
+priv fn dependency_names() -> Vec<cli_command_kit.TreeParam> {
+    with_globals([cli_command_kit.TreeParam {
+        id: "names", value_name: "DEPENDENCY", kind: "value", multiple: true, allow_empty: true,
+        help: "ffmpeg or ffprobe; omitted selects all that apply",
+    }], "Print help")
+}
+
+/// The released command tree, in the released display order.
+priv fn interface() -> cli_command_kit.Tree {
+    let commands: Vec<cli_command_kit.TreeCommand> = []
+    commands.push(node(0, PROGRAM, "Inspect, identify, and tag audio without transcoding",
+        with_globals(update_options("root-files"), "Print help")))
+    let track = commands.len()
+    commands.push(group(0, "track", "Inspect and update audio tracks"))
+    commands.push(node(track, "update", "Identify and update tags and cover art",
+        with_globals(update_options("files"), "Print help")))
+    commands.push(node(track, "inspect", "Read existing audio tags and cover dimensions",
+        with_globals([files("files")], "Print help")))
+    let artwork = commands.len()
+    commands.push(group(0, "artwork", "Manage cover art"))
+    let embed: Vec<cli_command_kit.TreeParam> = [files("files")]
+    destination(mut embed)
+    embed.push(text_option("artwork", "IMAGE", "Image path or HTTP(S) URL"))
+    embed.push(text_option("url", "URL", "Same as --artwork"))
+    embed.push(switch("prepared-artwork", "", "Embed a prepared JPEG or PNG at its existing dimensions"))
+    commands.push(node(artwork, "embed", "Embed cover art while preserving existing tags", with_globals(move embed, "Print help")))
+    let deps = commands.len()
+    commands.push(aliased(group(0, "dependencies", "Manage required audio tools"), ["deps"]))
+    commands.push(node(deps, "check", "Verify ffmpeg and ffprobe versions", with_globals([], "Print help")))
+    commands.push(aliased(node(deps, "install", "Install named or missing tools", dependency_names()), ["add", "get"]))
+    commands.push(aliased(node(deps, "update", "Update named or all tools", dependency_names()), ["upgrade"]))
+    let self_group = commands.len()
+    commands.push(group(0, "self", "Manage this executable"))
+    commands.push(aliased(node(self_group, "upgrade", "Install the latest published release", with_globals([], "Print help")), ["update"]))
+    let skill = commands.len()
+    commands.push(node(0, "skill", "Print instructions or install the agent skill", with_globals([], "Print help")))
+    let install = node(skill, "install", "Install the agent skill in a target directory", with_globals(
+        [cli_command_kit.TreeParam { id: "dir", value_name: "dir", kind: "path", required: true, help: "Parent directory for the installed skill" }],
+        "Print help (see more with '--help')"))
+    install.long_about = "Use Git to download the skill and its companion files. Create the target directory if needed. Fail if it already contains an entry named after the skill."
+    commands.push(move install)
+    commands.push(node(0, "completion", "Generate a shell completion script", with_globals(
+        [cli_command_kit.TreeParam { id: "shell", value_name: "shell", kind: "value", required: true, help: "Shell to generate a completion script for", choices: ["bash", "elvish", "fish", "powershell", "zsh"] }], "Print help")))
+    cli_command_kit.Tree {
+        commands, skill: true,
+        env: [
+            cli_command_kit.TreeEnv { name: "AGENT", description: "1, true, yes select compact output" },
+            cli_command_kit.TreeEnv { name: "TAG_TRACK_PROGRESS_TARGET", description: "Progress destination when flags are omitted" },
+            cli_command_kit.TreeEnv { name: "XDG_CACHE_HOME", description: "Cache root directory" },
+        ],
+    }
+}

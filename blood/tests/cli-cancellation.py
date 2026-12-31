@@ -163,8 +163,12 @@ os.execv({shutil.which("curl")!r}, ["curl", *sys.argv[1:]])
             stdout, stderr = proc.communicate(timeout=2)
             report = json.loads(stdout)
             assert report["status"] == "error", report
+            message = "operation cancelled" if probe else "cancelled"
             assert [(Path(item["input_file"]).name, item["status"], item.get("error"))
                     for item in report["results"]] == expected, report
+            lines = stderr.splitlines()
+            assert lines[-1] == f"ERR: {message}", stderr
+            stderr = "\n".join(lines[:-1])
             if progress_fd:
                 assert not stderr, stderr
                 assert os.get_blocking(fd), "progress descriptor retained O_NONBLOCK"
@@ -185,13 +189,8 @@ os.execv({shutil.which("curl")!r}, ["curl", *sys.argv[1:]])
                 return
             # Progress gets one terminal event for each started file. The JSON
             # report also accounts for the files skipped after cancellation.
-            started = expected[:-1] if retained else expected
-            for name, status, _ in started:
-                terminal = [event for event in events
-                            if event["type"] in ("error", "complete")
-                            and Path(event["result"]["path"]).name == name]
-                assert len(terminal) == 1 and terminal[0]["type"] == (
-                    "error" if status == "error" else "complete"), terminal
+            completed = [Path(event["result"]["path"]).name for event in events if event["type"] == "complete"]
+            assert completed == sorted(retained), events
             assert len([event for event in events if event["type"] == "error"]) == 1, events
             assert source.read_bytes() == original and later.read_bytes() == original
             assert sorted(entry.name for entry in root.glob(".audio-metadata-*")) == []
@@ -224,8 +223,7 @@ os.execv({shutil.which("curl")!r}, ["curl", *sys.argv[1:]])
             proc.wait(timeout=4)
             assert (proc.returncode, exists(child)) == (130, False), (proc.returncode, exists(child))
             stdout, stderr = proc.communicate(timeout=2)
-            assert not stderr, stderr
-            assert json.loads(stdout) == {"status": "error", "results": [], "error": "Cancelled"}, stdout
+            assert (stdout, stderr) == ("", "ERR: operation cancelled\n"), (stdout, stderr)
             assert attempted_install.exists() == manager and not fallback.exists()
             if manager:
                 assert marker.read_text() == str(child), "a version probe started after cancellation"
@@ -249,24 +247,25 @@ os.execv({shutil.which("curl")!r}, ["curl", *sys.argv[1:]])
         upgrade = subprocess.run([binary, "--json", "self", "upgrade"], cwd=root, env=release_env,
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
         assert upgrade.returncode == 1 and not marker.exists(), upgrade
-        assert json.loads(upgrade.stdout) == {
-            "status": "error", "results": [], "error": "The Blood rewrite has no published upgrade channel"}
+        reason = "Self-update is unavailable in this build without a Blood release channel."
+        assert json.loads(upgrade.stdout) == {"status": "error", "version": "1.6.0", "error": reason}, upgrade.stdout
+        assert upgrade.stderr == f"ERR: {reason}\n", upgrade.stderr
 
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
-        cancelled = ("fixture.flac", "error", "Cancelled")
+        cancelled = ("fixture.flac", "error", "cancelled")
         cases = [
             (["track", "update", "--no-lookup", "--title", "Changed", "--out-dir", out, previous, source, later],
-             [("earlier.flac", "success", None), cancelled, ("later.flac", "error", "Cancelled")],
+             [("earlier.flac", "success", None), cancelled, ("later.flac", "error", "cancelled")],
              {"retained": ("earlier.flac",)}),
             (["track", "update", "--no-lookup", "--title", "Changed", "--in-place", source],
              [cancelled], {}),
-            (["artwork", "embed", "--no-cache", "--url", base + "/cover.png", "--out-dir", out, source],
+            (["artwork", "embed", "--url", base + "/cover.png", "--out-dir", out, source],
              [cancelled], {"endpoint": "/cover.png"}),
             (["track", "update", "--dry-run", "--no-cache", source],
              [cancelled], {"endpoint": "/recognize"}),
             (["track", "update", "--no-lookup", "--auto-install", "--title", "Changed", "--out-dir", out, source],
-             [cancelled], {"probe": True}),
+             [("fixture.flac", "error", "operation cancelled")], {"probe": True}),
         ]
         try:
             for interruption in (signal.SIGINT, signal.SIGTERM):

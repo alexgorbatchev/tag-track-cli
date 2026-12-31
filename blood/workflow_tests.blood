@@ -21,3 +21,24 @@ test "release dates reject impossible months and leap days" {
     assert !valid_date("2023-02-29")
     assert !valid_date("2024-13")
 }
+
+test "a tool failure is named after the tool without its protocol prefix" {
+    assert tool_failure("ffprobe", "file:a.flac: Is a directory\n") == "ffprobe: a.flac: Is a directory"
+    assert tool_failure("ffmpeg", "could not execute ffmpeg") == "could not execute ffmpeg"
+}
+
+test "batch progress counts whole files and never decreases" {
+    assert completion("phase_start", 2, 4, 0.0) == 25.0
+    assert completion("complete", 2, 4, 25.0) == 50.0
+    assert completion("error", 3, 4, 50.0) == 50.0
+    assert completion("phase_start", 1, 4, 75.0) == 75.0
+}
+
+test "the later of the two cover flags wins when embedding" {
+    let values: Map<str, str> = Map.new()
+    values.insert("artwork", "a.png")
+    values.insert("url", "b.png")
+    let args = Args { command: "embed", parent: "artwork", values: move values }
+    assert requested_cover(args, ["artwork", "embed", "--artwork", "a.png", "--url", "b.png"]) is .Some("b.png")
+    assert requested_cover(args, ["artwork", "embed", "--url=b.png", "--artwork=a.png"]) is .Some("a.png")
+}

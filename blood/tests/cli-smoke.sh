@@ -100,7 +100,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
                 ACOUSTID_CLIENT="", AGENT="1")
             assert run("--version").strip() == "1.6.0"
             assert "artwork" in run("--help") and "completion" in run("--help")
-            assert read_report("deps", "check")["status"] == "success"
+            assert read_report("deps", "check")["status"] == "ok"
 
             if sys.platform in ("darwin", "linux"):
                 tools = Path("stub-tools").resolve()
@@ -116,12 +116,14 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
                 stub_env = dict(env, PATH=str(tools), PACKAGE_ARGS_LOG=str(args_log))
                 check = subprocess.run([binary, "deps", "check", "--json"], env=stub_env,
                                        check=True, capture_output=True, text=True, timeout=5)
-                assert json.loads(check.stdout)["status"] == "success" and not args_log.exists()
+                assert json.loads(check.stdout)["status"] == "ok" and not args_log.exists()
                 update = subprocess.run([binary, "deps", "update", "--json"], env=stub_env,
                                         check=True, capture_output=True, text=True, timeout=5)
-                assert [d["status"] for d in json.loads(update.stdout)["dependencies"]] == ["ready", "ready"]
+                report = json.loads(update.stdout)
+                assert [d["satisfied"] for d in report["dependencies"]] == [True, True], report
+                assert report["changed"] == ["ffmpeg", "ffprobe"], report
                 expected = ["upgrade", "ffmpeg"] if sys.platform == "darwin" else ["install", "--only-upgrade", "-y", "ffmpeg"]
-                assert args_log.read_text().splitlines() == expected
+                assert args_log.read_text().splitlines() == expected * 2  # once for each tool of the formula
 
             info = read_report("track", "inspect", "-",
                 stdin=f"ignored.flac\nDONE: {source}\n")["results"][0]["inspection"]
@@ -140,14 +142,12 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
                 assert results[0]["error"] == results[2]["error"] == reason, results
                 assert missing.stderr == f"ERR: missing.flac: {reason}; absent.flac: {reason}\n", missing.stderr
 
-                for target in ("stderr", "fd://2"):
-                    stream = subprocess.run([binary, "--json", "track", "inspect", "missing.flac",
-                                             "--progress-target", target], env=env, text=True,
-                                            capture_output=True, timeout=15)
-                    assert stream.returncode == 1, stream
-                    events = [json.loads(line) for line in stream.stderr.splitlines()]
-                    assert len(events) == 1 and events[0]["error"] == reason, events
-                    assert json.loads(stream.stdout)["results"][0]["error"] == reason
+                # Inspection takes no progress destination.
+                run("track", "inspect", "missing.flac", "--progress-target", "stderr", returncode=2)
+
+            # Usage errors exit 2, and help never touches a file.
+            run("--bogus", returncode=2)
+            assert "usage: tag-track track" in run("track")
 
             dry = read_report(source, "--no-lookup", "--title", "-preview",
                               "--dry-run", "--artwork", "missing.png")["results"][0]
@@ -167,7 +167,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
             assert "exists" in failed["results"][0]["error"], failed
             assert source.read_bytes() == source_bytes and not calls
 
-            embedded = read_report("artwork", "embed", source, "--prepared-artwork", "--artwork", "missing.png", "--cover", cover,
+            embedded = read_report("artwork", "embed", source, "--prepared-artwork", "--artwork", "missing.png", "--url", cover,
                                    "--out-dir", "art")["results"][0]
             path = Path(embedded["output_file"])
             assert path.name == "Fixture Artist - Original.flac", path
@@ -231,9 +231,9 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
                             # Keep stdin open while the signal wakes the read loop.
                             assert p.wait(timeout=4) == 130
                             assert json.load(p.stdout) == {"status": "error", "results": [
-                                {"input_file": "", "status": "error", "error": "Cancelled"}
+                                {"input_file": "", "status": "error", "error": "cancelled"}
                             ]}
-                            assert p.stderr.read() == ""
+                            assert p.stderr.read() == "ERR: cancelled\n"
                         finally:
                             if p.poll() is None:
                                 p.kill()
