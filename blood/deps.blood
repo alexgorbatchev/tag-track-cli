@@ -92,7 +92,7 @@ priv fn change(name: str, update: bool, directory: str, cancel: std.tasks.Cancel
 
 /// The verified audio tools, installing missing ones when consent allows.
 priv fn audio_tools(auto_install: bool, mode: cli_command_kit.Mode, cancel: std.tasks.CancelSource) -> audio_metadata.Tools
-    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { RunError, Cancelled, std.sys.IoError } {
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { RunError, Cancelled } {
     let directory = managed_dir()?
     let names: Vec<str> = ["ffmpeg", "ffprobe"]
     let reports: Vec<cli_deps.Report> = []
@@ -106,9 +106,7 @@ priv fn audio_tools(auto_install: bool, mode: cli_command_kit.Mode, cancel: std.
         let missing = std.text.join(failed, ", ")
         let accepted = auto_install
         if !accepted && mode == .Human && std.sys.Stdio.is_tty(0) {
-            std.sys.Stdio.write_err_bytes_no_sigpipe("Missing required dependencies: $missing. Install them? [Y/n] ")?
-            let answer = stdin_line(cancel)?
-            accepted = answer is "" | "y" | "yes"
+            accepted = confirm_install(missing, cancel)?
         }
         if !accepted {
             fail RunError { message: "required dependencies: $missing. Run tag-track dependencies install or pass --auto-install" }
@@ -209,16 +207,16 @@ priv fn dependency_command(action: str, names: Vec<str>, machine: bool, mode: cl
     if result.error.is_empty() { 0 } else { fatal(result.error, 1) }
 }
 
-/// One answer typed at a prompt, without blocking cancellation.
-priv fn stdin_line(cancel: std.tasks.CancelSource) -> str needs { std.os.Libc } fails { Cancelled, std.sys.IoError } {
-    let input = std.bytes.Bytes.new()
-    while input.len() < 64 {
-        if cancel.is_cancelled() { fail Cancelled {} }
-        let done = try { std.sys.read_fd_within(0, "stdin", mut input, 50_000_000, false)? == 0 } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => false,
-            error => fail error,
-        }
-        if done || std.bytes.find_byte(input.view_of(), 0, input.len(), 10u8) < input.len() { break }
+/// The released CLI's yes/no prompt, which accepts Enter as yes.
+priv fn confirm_install(missing: str, cancel: std.tasks.CancelSource) -> bool
+    needs { std.sys.Process, std.sys.Stdio } fails { Cancelled, RunError } {
+    try {
+        cli_command_kit.confirm("Missing required dependencies: $missing. Install them?", true) {
+            if cancel.is_cancelled() { fail Cancelled {} }
+        }?
+    } catch {
+        Cancelled {} => fail Cancelled {},
+        cli_command_kit.PromptError.NotTerminal | cli_command_kit.PromptError.Terminal => fail RunError { message: "IO error: not a terminal" },
+        std.sys.IoError { kind, .. } => fail RunError { message: os_error(kind) },
     }
-    std.text.ascii_lower_str(std.bytes.Bytes.into_str_lossy(move input).trim())
 }

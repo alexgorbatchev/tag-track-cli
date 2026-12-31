@@ -111,13 +111,7 @@ priv fn artwork_bytes(resolver: audio_metadata.Resolver, location: str, cancel: 
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock }
     fails { audio_metadata.Error, RunError } {
     if location.starts_with("https://") || location.starts_with("http://") {
-        try {
-            return resolver.artwork(location, audio_metadata.CancellationToken {}, refresh, .Some(cancel))?
-        } catch {
-            // The library reports no HTTP status, so at least name the address that failed.
-            audio_metadata.Error.Provider { message } => fail audio_metadata.Error.Provider { message: "$message for url ($location)" },
-            error => fail error,
-        }
+        return resolver.artwork(location, audio_metadata.CancellationToken {}, refresh, .Some(cancel))?
     }
     let maximum = 20 * 1024 * 1024u64
     let bytes = std.bytes.Bytes.new()
@@ -267,7 +261,6 @@ priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settin
         update.artwork = move cover
         // The cover is already in its final encoding.
         update.prepared_artwork = true
-        update.replace_all_artwork = settings.action == .Artwork
         save(source, target, source_info, resolver.tools, settings, update, cancel)?
         emit(mut progress, Event { kind: "tagged", phase: "tag" })?
     }

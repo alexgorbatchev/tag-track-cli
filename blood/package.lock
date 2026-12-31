@@ -13,8 +13,8 @@ Lock {
       name: "audio_metadata"
       url: "https://github.com/alexgorbatchev/audio-metadata-blood.git"
       version: "0.1.0"
-      commit: "1251da6054b44badcc97b895b6c1880473db59b5"
-      hash: "blake3:b4de17a98d645a732efc79c49b630eb7a225d5d4e44c8fdde3dd0305916fae4d"
+      commit: "ddd77497437b959d116330015ddb2a837cf31e6b"
+      hash: "blake3:f3f380c0419dd4fb893ff046b5e01806cb19bce3c38dd7b4f13c612dddb419f4"
       deps: ["chromaprint", "cli_deps", "shazam"]
       caps: [.Clock, .Env, .Fs, .Process, .Random]
     }
@@ -30,18 +30,19 @@ Lock {
       name: "cli_command_kit"
       url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git"
       version: "0.1.0"
-      commit: "dad63cec99dd49491fa92b014cbf9607d7651529"
-      hash: "blake3:8d47efc5a60f47c395a8c9f1e4646be53e94d4710f2307ab1710040f906f12b5"
+      commit: "0250daf69c4ffedae8565279fc310c6e792fea1f"
+      hash: "blake3:fabb25ffb682cd9bf806ef5e4dd485964b1aba5098fe97649d444f7575fa3832"
       caps: [.Env, .Fs, .Process, .Stdio]
     }
     LockedDep {
       name: "cli_deps"
       url: "https://github.com/alexgorbatchev/cli-deps-blood.git"
       version: "0.1.0"
-      commit: "6270b8e7bbba5d5b724229c36829f9bff1c90d17"
-      hash: "blake3:3421bbadef4dec8fe3ea0fc9658fde0d74dd0d3ce3e57bee938dc786ffacdf17"
+      commit: "bc7df5977654bb3ec6dd626240238d46892386ad"
+      hash: "blake3:08669cddc127d82d77f07d336c451a3e1cbbcc3356c176924b535d1ad48cdccc"
       deps: ["tar", "zip"]
       caps: [.Env, .Fs, .Process]
+      allow_ffi: true
     }
     LockedDep {
       name: "cli_event_stream"

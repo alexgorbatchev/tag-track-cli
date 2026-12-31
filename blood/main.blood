@@ -270,10 +270,12 @@ priv fn inspect_files(format: Format, paths: Vec<str>, tools: audio_metadata.Too
 }
 
 /// A failing tool's own words, named after the tool and without the protocol prefix it was given.
+/// A failing tool's own words, named after the tool and without the protocol prefix it was given.
 priv fn tool_failure(program: str, message: str) -> str {
     let text = message.trim()
     if text.starts_with("could not execute ") || text.starts_with("$program ") { return text.clone() }
-    let detail = if text.starts_with("file:") { text[5..].clone() } else { text.clone() }
+    let last = cli_deps.sanitize_stderr(text)
+    let detail = if last.starts_with("file:") { last[5..].clone() } else { move last }
     "$program: $detail"
 }
 
@@ -349,18 +351,70 @@ priv fn os_error(kind: std.sys.IoKind) -> str {
     }
 }
 
-priv fn upgrade(args: Args, mode: cli_command_kit.Mode) -> u8
-    needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    let message = "Self-update is unavailable in this build without a Blood release channel."
-    if flag(args, "json") {
-        let result = UpgradeResult { version: VERSION, error: message.clone() }
-        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n")?
+/// Releases come from GitHub unless all three values name another channel.
+priv fn release_channel() -> cli_deps.SelfChannel needs { std.sys.Env } fails { RunError } {
+    let base = std.sys.Env.var("TAG_TRACK_RUST_RELEASE_BASE_URL")
+    let owner = std.sys.Env.var("TAG_TRACK_RUST_RELEASE_OWNER")
+    let repo = std.sys.Env.var("TAG_TRACK_RUST_RELEASE_REPO")
+    if base.is_none() && owner.is_none() && repo.is_none() {
+        return cli_deps.SelfChannel { owner: "alexgorbatchev", repository: "tag-track-cli" }
     }
-    fatal(message, 1)
+    if base.is_none() || owner.is_none() || repo.is_none() {
+        fail RunError { message: "set TAG_TRACK_RUST_RELEASE_BASE_URL, TAG_TRACK_RUST_RELEASE_OWNER, and TAG_TRACK_RUST_RELEASE_REPO together" }
+    }
+    cli_deps.SelfChannel { base: base ?? "", owner: owner ?? "", repository: repo ?? "" }
+}
+
+priv fn update_executable(channel: cli_deps.SelfChannel, cancel: std.tasks.CancelSource) -> cli_deps.SelfOutcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, cli_deps.SelfSys } fails { Cancelled, RunError } {
+    try {
+        let program = cli_deps.running_executable()?
+        cli_deps.self_update(channel, VERSION, program, .Some(cancel))?
+    } catch {
+        cli_deps.SelfError.Cancelled => fail Cancelled {},
+        err => fail RunError { message: cli_deps.self_error_message(err, channel) },
+    }
 }
 
 @derive(std.Json)
-priv struct UpgradeResult { status: str = "error", version: str, error: str }
+priv struct UpgradeResult {
+    status: str
+    version: str
+    @std.Json(omit_empty)
+    error: str
+}
+
+priv fn upgrade(args: Args, mode: cli_command_kit.Mode, cancel: std.tasks.CancelSource) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, cli_deps.SelfSys } fails { std.sys.IoError } {
+    let channel = try { release_channel()? } catch { RunError { message } => return fatal(message, 1) }
+    try { cli_deps.check_channel(channel)? } catch { error => return fatal(cli_deps.self_error_message(error, channel), 1) }
+    let machine = flag(args, "json")
+    if !machine && mode == .Human {
+        std.sys.Stdio.write_out_no_sigpipe("Checking for newer tag-track release (current version: $VERSION)...\n")?
+    }
+    let status = "error"
+    let version = VERSION.clone()
+    let problem = ""
+    let code = 0u8
+    try {
+        match update_executable(channel, cancel)? {
+            .Current => { status = "current" },
+            .Installed { version: latest } => { status = "ok"; version = latest.clone() },
+        }
+    } catch {
+        Cancelled {} => { problem = "operation cancelled"; code = 130 },
+        RunError { message } => { problem = move message; code = 1 },
+    }
+    if machine {
+        let result = UpgradeResult { status: status.clone(), version: version.clone(), error: problem.clone() }
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n")?
+    } else if code == 0 {
+        std.sys.Stdio.write_out_no_sigpipe(if mode == .Agent { "upgrade: $status\nversion: $version\n" }
+            else if status == "current" { "tag-track is already up to date (version $version).\n" }
+            else { "Successfully upgraded tag-track to version $version!\n" })?
+    }
+    if code == 0 { 0 } else { fatal(problem, code) }
+}
 
 priv fn close_progress(move progress: Progress, status: u8) -> u8 needs { std.os.Libc, std.sys.Stdio } {
     if !dispose_progress(move progress) && status == 0 { 1 } else { status }
@@ -390,6 +444,15 @@ priv fn run_files(args: Args, argv: Vec<str>, help: str, mode: cli_command_kit.M
             RunError { message } => return fail_all(format, paths, message, 1)?,
         }
     }
+    let fixture: Option<Fixture> = .None
+    if !inspect {
+        try {
+            fixture = fixture_config()?
+            if fixture is .Some(configured) && opts.artwork is .Some(location) && !opts.dry_run {
+                fixture_artwork(configured, location)?
+            }
+        } catch { RunError { message } => return fail_all(format, paths, message, 1)? }
+    }
     let target = if inspect { "" } else { progress_address(args) }
     try {
         if !target.is_empty() { validate_target(target)? }
@@ -398,17 +461,40 @@ priv fn run_files(args: Args, argv: Vec<str>, help: str, mode: cli_command_kit.M
     let tools = try { audio_tools(flag(args, "auto-install"), prompt_mode, cancel)? } catch {
         Cancelled {} => return fail_all(format, paths, "operation cancelled", 130)?,
         RunError { message } => return fail_all(format, paths, message, 1)?,
-        std.sys.IoError { kind, .. } => return fail_all(format, paths, os_error(kind), 1)?,
     }
     if inspect { return inspect_files(format, paths, tools, opts, cancel)? }
     let cache = try { cache_root()? } catch { RunError { message } => return fail_all(format, paths, message, 1)? }
-    let providers = resolver(tools, if opts.no_cache { "" } else { cache.clone() })
+    // Fixture runs keep their state apart and never read or write the cache.
+    let providers = resolver(tools, if opts.no_cache || fixture.is_some() { "" } else { cache.clone() })
     let progress = try { open_progress(args, target, paths.len(), cancel)? } catch {
         Cancelled {} => return fail_all(format, paths, "cancelled", 130)?,
         RunError { message } => return fail_all(format, paths, message, 1)?,
     }
     let shown: Format = if format != .Json && progress.stdout { .Silent } else { format }
-    let outcome = try process_files(args, shown, mode, paths, providers, opts, mut progress, cancel)
+    let served: Option<Fixture> = .None
+    if opts.action == .Update && fixture is .Some(configured) { served = .Some(configured.clone()) }
+    let outcome = if served is .Some(configured) {
+        let (listener, base) = try { listen_loopback()? } catch {
+            RunError { message } => {
+                let _ = close_progress(move progress, 1)
+                return fail_all(format, paths, message, 1)?
+            },
+        }
+        defer std.sys.Net.close_quiet(move listener)
+        providers.endpoints = fixture_endpoints(base)
+        let cover_url = if configured.cover_url.is_empty() { "$base/cover.png" } else { configured.cover_url.clone() }
+        let finished = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move finished)
+        scope {
+            let server = fork { serve(listener, configured, cover_url, finished) }
+            let result = try process_files(args, shown, mode, paths, providers, opts, mut progress, cancel)
+            finished.cancel()
+            std.tasks.Task.join_ok(move server)
+            move result
+        }
+    } else {
+        try process_files(args, shown, mode, paths, providers, opts, mut progress, cancel)
+    }
     let status = close_progress(move progress, if outcome is .Ok(code) { code } else { 1u8 })
     let _ = outcome?
     status
@@ -432,7 +518,7 @@ priv fn watch_cancellation(ready: std.sync.Channel<Result<(), std.sys.IoError>>,
 
 priv fn run_command(args: Args, argv: Vec<str>, help: str, mode: cli_command_kit.Mode, cancel: std.tasks.CancelSource) -> u8
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
-        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.tasks.Tasks }
+        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.tasks.Tasks, cli_deps.SelfSys }
     fails { std.sys.IoError } {
     if args.command == "dependencies" || args.parent == "dependencies" {
         let action = if args.command == "dependencies" { "check" } else { args.command.clone() }
@@ -442,13 +528,13 @@ priv fn run_command(args: Args, argv: Vec<str>, help: str, mode: cli_command_kit
         std.sys.Stdio.write_out_no_sigpipe(help)?
         return 0
     }
-    if args.parent == "self" { return upgrade(args, mode)? }
+    if args.parent == "self" { return upgrade(args, mode, cancel)? }
     run_files(args, argv, help, mode, cancel)?
 }
 
 priv fn run(args: Args, argv: Vec<str>, help: str, mode: cli_command_kit.Mode) -> u8
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
-        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Signals, std.tasks.Tasks }
+        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Signals, std.tasks.Tasks, cli_deps.SelfSys }
     fails { std.sys.IoError } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
@@ -490,12 +576,12 @@ priv fn install_skill(directory: str) -> u8 needs { std.sys.Env, std.sys.Fs, std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, cli_event_stream.DescriptorSys } { entry() }
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, cli_event_stream.DescriptorSys, cli_deps.SelfSys } { entry() }
 }
 
 priv fn entry() -> u8
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
-        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } {
+        std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Signals, std.tasks.Tasks, cli_deps.SelfSys } {
     let mode = cli_command_kit.mode_from_env()
     let tree = interface()
     let argv = std.os.args()

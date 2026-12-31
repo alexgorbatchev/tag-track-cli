@@ -18,6 +18,7 @@ test:
 
 smoke: build
     tests/cli-smoke.sh ./bin/tag-track
+    python3 tests/release-and-fixture-parity.py ./bin/tag-track ${TAG_TRACK_RUST_CLI:+"$TAG_TRACK_RUST_CLI"}
     # Compare against a released binary when TAG_TRACK_RUST_CLI names one.
     if [ -n "${TAG_TRACK_RUST_CLI:-}" ]; then \
         python3 tests/argv.py "$TAG_TRACK_RUST_CLI" ./bin/tag-track tests/argv_spec.py && \

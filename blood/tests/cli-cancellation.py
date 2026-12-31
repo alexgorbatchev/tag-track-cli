@@ -31,7 +31,6 @@ with tempfile.TemporaryDirectory(prefix="tag-track-cancel-") as tmp:
     tools.mkdir()
     stub = tools / "ffmpeg"
     marker = root / "active-pid"
-    release_manager = root / "release-manager"
     attempted_install = root / "attempted-install"
     stub.write_text(f"""#!{sys.executable}
 import os, pathlib, sys, time
@@ -42,13 +41,19 @@ if sys.argv[1:] == ["-version"]:
     pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))
     time.sleep(30)
     sys.exit(1)
-if sys.argv[-1].endswith("/audio") and any(arg.endswith("/fixture.flac") for arg in sys.argv):
-    pathlib.Path(sys.argv[-1].removeprefix("file:")).write_bytes(b"partial")
-    pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))
-    time.sleep(45)
 os.execv({shutil.which("ffmpeg")!r}, ["ffmpeg", *sys.argv[1:]])
 """)
     stub.chmod(0o755)
+    # Reading the second file's tags stalls, so a batch can be cancelled part way.
+    probe_stub = tools / "ffprobe"
+    probe_stub.write_text(f"""#!{sys.executable}
+import os, pathlib, sys, time
+if os.environ.get("TAG_TRACK_TEST_STALL_TAGS") and sys.argv[-1].endswith("/fixture.flac"):
+    pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))
+    time.sleep(45)
+os.execv({shutil.which("ffprobe")!r}, ["ffprobe", *sys.argv[1:]])
+""")
+    probe_stub.chmod(0o755)
     for name in ("brew", "apt-get", "pacman", "dnf"):
         manager = tools / name
         manager.write_text(f"""#!{sys.executable}
@@ -57,9 +62,7 @@ pathlib.Path({str(attempted_install)!r}).touch()
 if not os.environ.get("TAG_TRACK_TEST_DELAY_MANAGER"):
     sys.exit(1)
 pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))
-deadline = time.monotonic() + 8
-while time.monotonic() < deadline and not pathlib.Path({str(release_manager)!r}).exists():
-    time.sleep(0.02)
+time.sleep(8)
 sys.exit(0)
 """)
         manager.chmod(0o755)
@@ -87,6 +90,9 @@ os.execv({shutil.which("curl")!r}, ["curl", *sys.argv[1:]])
     paths = []
 
     class SlowProvider(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.do_GET()
+
         def do_GET(self):
             paths.append(self.path)
             request.set()
@@ -135,13 +141,14 @@ os.execv({shutil.which("curl")!r}, ["curl", *sys.argv[1:]])
             time.sleep(0.02)
         return int(marker.read_text())
 
-    def check(args, interruption, expected, *, retained=(), endpoint=None, probe=False):
+    def check(args, interruption, expected, *, retained=(), endpoint=None, probe=False, stall=False):
         reader, writer = socket.socketpair()
         with reader, writer:
-            check_process(args, interruption, expected, retained, endpoint, probe, reader, writer)
+            check_process(args, interruption, expected, retained, endpoint, probe, stall, reader, writer)
 
-    def check_process(args, interruption, expected, retained, endpoint, probe, reader, writer):
-        child_env = dict(env, TAG_TRACK_TEST_DELAY_PROBE="1" if probe else "")
+    def check_process(args, interruption, expected, retained, endpoint, probe, stall, reader, writer):
+        child_env = dict(env, TAG_TRACK_TEST_DELAY_PROBE="1" if probe else "",
+                         TAG_TRACK_TEST_STALL_TAGS="1" if stall else "")
         fd = writer.fileno()
         progress_fd = (fd,) if retained else ()
         target = f"fd://{fd}" if progress_fd else "stderr"
@@ -204,7 +211,6 @@ os.execv({shutil.which("curl")!r}, ["curl", *sys.argv[1:]])
     def check_dependencies(action, interruption, *, manager=False):
         marker.unlink(missing_ok=True)
         attempted_install.unlink(missing_ok=True)
-        release_manager.unlink(missing_ok=True)
         child_env = dict(env, PATH=str(tools), TAG_TRACK_TEST_DELAY_PROBE="1",
                          TAG_TRACK_TEST_DELAY_MANAGER="1" if manager else "")
         proc = subprocess.Popen([binary, "--json", "deps", action], cwd=root, env=child_env,
@@ -214,12 +220,7 @@ os.execv({shutil.which("curl")!r}, ["curl", *sys.argv[1:]])
         try:
             child = wait_for_marker(proc)
             proc.send_signal(interruption)
-            if manager:
-                # The manager owns the admitted transaction. Keep it blocked
-                # long enough for the watcher to observe the signal.
-                time.sleep(0.15)
-                assert proc.poll() is None and exists(child), "admitted package manager was interrupted"
-                release_manager.touch()
+            # A running package manager is interrupted, as the released CLI interrupts it.
             proc.wait(timeout=4)
             assert (proc.returncode, exists(child)) == (130, False), (proc.returncode, exists(child))
             stdout, stderr = proc.communicate(timeout=2)
@@ -244,22 +245,15 @@ os.execv({shutil.which("curl")!r}, ["curl", *sys.argv[1:]])
         marker.unlink(missing_ok=True)
         release_env = dict(env, TAG_TRACK_RUST_RELEASE_BASE_URL=base,
                            TAG_TRACK_RUST_RELEASE_OWNER="local", TAG_TRACK_RUST_RELEASE_REPO="fixture")
-        upgrade = subprocess.run([binary, "--json", "self", "upgrade"], cwd=root, env=release_env,
-                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
-        assert upgrade.returncode == 1 and not marker.exists(), upgrade
-        reason = "Self-update is unavailable in this build without a Blood release channel."
-        assert json.loads(upgrade.stdout) == {"status": "error", "version": "1.6.0", "error": reason}, upgrade.stdout
-        assert upgrade.stderr == f"ERR: {reason}\n", upgrade.stderr
-
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
         cancelled = ("fixture.flac", "error", "cancelled")
         cases = [
             (["track", "update", "--no-lookup", "--title", "Changed", "--out-dir", out, previous, source, later],
              [("earlier.flac", "success", None), cancelled, ("later.flac", "error", "cancelled")],
-             {"retained": ("earlier.flac",)}),
+             {"retained": ("earlier.flac",), "stall": True}),
             (["track", "update", "--no-lookup", "--title", "Changed", "--in-place", source],
-             [cancelled], {}),
+             [cancelled], {"stall": True}),
             (["artwork", "embed", "--url", base + "/cover.png", "--out-dir", out, source],
              [cancelled], {"endpoint": "/cover.png"}),
             (["track", "update", "--dry-run", "--no-cache", source],
@@ -269,6 +263,25 @@ os.execv({shutil.which("curl")!r}, ["curl", *sys.argv[1:]])
         ]
         try:
             for interruption in (signal.SIGINT, signal.SIGTERM):
+                request.clear()
+                request_done.clear()
+                installed = root / "installed" / "tag-track"
+                installed.parent.mkdir(exist_ok=True)
+                shutil.copy2(binary, installed)
+                proc = subprocess.Popen([installed, "--json", "self", "upgrade"], cwd=root, env=release_env,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, start_new_session=True)
+                try:
+                    assert request.wait(8), "release lookup never arrived"
+                    proc.send_signal(interruption)
+                    proc.wait(timeout=4)
+                    stdout, stderr = proc.communicate(timeout=2)
+                    assert proc.returncode == 130 and installed.read_bytes() == binary.read_bytes(), (stdout, stderr)
+                    assert json.loads(stdout)["status"] == "error", stdout
+                    assert stderr == "ERR: operation cancelled\n", stderr
+                finally:
+                    request_done.set()
+                    cleanup_process(proc)
                 for args, expected, options in cases:
                     marker.unlink(missing_ok=True)
                     paths.clear()

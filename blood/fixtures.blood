@@ -1,0 +1,214 @@
+namespace tag_track_cli
+
+// Loopback provider responses for explicitly configured evaluation runs.
+
+priv const FIXTURE: str = "TAG_TRACK_FIXTURE"
+priv const FIXTURE_STATE: str = "TAG_TRACK_FIXTURE_STATE"
+priv const FIXTURE_COVER: str = "TAG_TRACK_FIXTURE_COVER_URL"
+
+priv struct Fixture {
+    scenario: str
+    state_dir: str
+    cover_url: str = ""
+}
+
+/// A 2 × 2 PNG, served as the matched recording's artwork.
+priv fn fixture_cover() -> Vec<u8> {
+    let hex = "89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a730000001049444154789c63504dde0f440c100a00216a051d43a795540000000049454e44ae426082"
+    let out: Vec<u8> = []
+    let at = 0u64
+    while at + 1 < hex.len() {
+        out.push((nibble(hex.byte(at)) << 4) | nibble(hex.byte(at + 1)))
+        at += 2
+    }
+    move out
+}
+
+priv fn nibble(c: u8) -> u8 { if c >= 97 { c - 87 } else { c - 48 } }
+
+/// An HTTP URL at 127.0.0.1 with a port other than HTTP's own, and nothing that the
+/// metadata parser would rewrite.
+priv fn loopback_cover(url: str) -> bool {
+    let .Ok(parsed) = try std.url.parse(url) else { return false }
+    parsed.scheme == "http" && parsed.host == "127.0.0.1" && parsed.userinfo.is_empty() && !url.contains("#") &&
+        (if parsed.port is .Some(port) { port != 0 && port != 80 } else { false }) &&
+        !url.contains("400x400cc.jpg") && !url.contains("800x800cc.jpg")
+}
+
+priv fn fixture_config() -> Option<Fixture> needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { RunError } {
+    let state = std.sys.Env.var(FIXTURE_STATE)
+    let cover = std.sys.Env.var(FIXTURE_COVER)
+    let .Some(scenario) = std.sys.Env.var(FIXTURE) else {
+        if state.is_some() || cover.is_some() {
+            fail RunError { message: "$FIXTURE_STATE and $FIXTURE_COVER require $FIXTURE" }
+        }
+        return .None
+    }
+    if !(scenario is "match" | "no-match" | "delayed" | "transient-error-then-success" | "unavailable") {
+        fail RunError { message: "$FIXTURE must be match, no-match, delayed, transient-error-then-success, or unavailable" }
+    }
+    let state_dir = state ?? ""
+    if !std.path.OsPath.from_str(state_dir).is_absolute() {
+        fail RunError { message: "$FIXTURE_STATE must be an absolute directory" }
+    }
+    let cover_url = ""
+    if cover is .Some(url) {
+        if !loopback_cover(url) {
+            fail RunError { message: "$FIXTURE_COVER must be an HTTP URL at 127.0.0.1 with an explicit non-default port, without credentials, a fragment, or a Shazam artwork size suffix" }
+        }
+        cover_url = url.clone()
+    }
+    try {
+        std.sys.Fs.make_dir_all(state_dir)?
+        let id = try { std.Uuid.v4()? } catch { _ => fail RunError { message: "opening $FIXTURE_STATE: no random name" } }
+        let trial = std.path.join(state_dir, ".write-${id.text()}")
+        std.sys.write_text(trial, "")?
+        std.sys.Fs.remove(trial)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail RunError { message: "opening $FIXTURE_STATE: ${os_error(kind)}" },
+        _ => ?,
+    }
+    .Some(Fixture { scenario: move scenario, state_dir: move state_dir, cover_url: move cover_url })
+}
+
+priv fn fixture_artwork(fixture: Fixture, artwork: str) fails { RunError } {
+    if (artwork.starts_with("http://") || artwork.starts_with("https://")) && fixture.cover_url != artwork {
+        fail RunError { message: "fixture mode accepts a local artwork file or the URL in $FIXTURE_COVER" }
+    }
+}
+
+priv fn fixture_endpoints(base: str) -> audio_metadata.Endpoints {
+    audio_metadata.Endpoints {
+        itunes: "$base/itunes", musicbrainz: "$base/musicbrainz", covers: "$base/covers",
+        acoustid: "$base/acoustid", shazam_recognition: .Some("$base/shazam"),
+    }
+}
+
+/// Fails the first recognition recorded in the state directory.
+priv fn first_attempt(fixture: Fixture) -> u64 needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(std.path.join(fixture.state_dir, "shazam-failed-once"), .CreateNew)?
+        std.sys.Fs.close_quiet(move fd)
+        503
+    } catch {
+        std.sys.IoError { kind: .Exists, .. } => 200,
+        std.sys.IoError { .. } => 500,
+    }
+}
+
+priv fn respond(connection: std.os.Fd, status: u64, content_type: str, body: [u8])
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let reason = match status { 200 => "OK", 404 => "Not Found", 503 => "Service Unavailable", _ => "Internal Server Error" }
+    let length = body.len()
+    let head = "HTTP/1.1 $status $reason\r\nContent-Type: $content_type\r\nContent-Length: $length\r\nConnection: close\r\n\r\n"
+    let out = std.bytes.Bytes.new()
+    out.push_str(head)
+    out.push_bytes(body)
+    std.sys.Net.send(connection, out.view_of())?
+}
+
+priv fn respond_json(connection: std.os.Fd, body: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(body)
+    respond(connection, 200, "application/json", bytes[..])?
+}
+
+/// The request line's path, once the whole request has arrived.
+priv fn read_request(connection: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let request = std.bytes.Bytes.new()
+    let expected = 0u64
+    let path = ""
+    while request.len() < 8 * 1024 * 1024 {
+        if expected != 0 && request.len() >= expected { break }
+        if std.sys.Net.recv(connection, mut request)? == 0 { break }
+        if expected != 0 { continue }
+        let text = std.text.from_utf8_lossy(request.view_of())
+        if !text.contains("\r\n\r\n") { continue }
+        let lines = text.split("\r\n")
+        let words = lines[0].split(" ")
+        if words.len() > 1 { path = words[1].clone() }
+        let header = 0u64
+        let body = 0u64
+        let proceed = false
+        for line in lines {
+            header += line.len() + 2
+            if line.is_empty() { break }
+            let lower = std.text.ascii_lower_str(line)
+            if lower.starts_with("content-length:") {
+                let value = lower[15..].trim().clone()
+                body = try { std.num.parse_u64(value)? } catch { std.Malformed => 0u64, std.Overflow => 0u64 }
+            } else if lower.starts_with("expect:") {
+                proceed = true
+            }
+        }
+        expected = header + body
+        if proceed && request.len() < expected {
+            let interim = std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n")
+            std.sys.Net.send(connection, interim[..])?
+        }
+    }
+    move path
+}
+
+priv fn answer(connection: std.os.Fd, fixture: Fixture, cover_url: str)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let target = read_request(connection)?
+    let parts = target.split("?")
+    let path = if parts.is_empty() { "" } else { parts[0].clone() }
+    if path.starts_with("/shazam") {
+        match fixture.scenario {
+            "no-match" => return respond_json(connection, r#"{"matches":[]}"#)?,
+            "unavailable" => return respond(connection, 503, "text/plain", [])?,
+            "delayed" => std.time.sleep(std.time.millis(2000)),
+            "transient-error-then-success" => {
+                let status = first_attempt(fixture)
+                if status != 200 { return respond(connection, status, "text/plain", [])? }
+            },
+            _ => {},
+        }
+        let cover = std.json.encode(cover_url)
+        respond_json(connection, """
+        {"track":{"title":"Fixture Track","subtitle":"Fixture Artist","images":{"coverart":$cover},"genres":{"primary":"Electronic"},"sections":[{"metadata":[{"title":"Album","text":"Fixture Album"},{"title":"Released","text":"2020-02-03"}]}]}}
+        """)?
+    } else if path == "/acoustid" {
+        respond_json(connection, r#"{"status":"ok","results":[]}"#)?
+    } else if path == "/itunes" {
+        respond_json(connection, r#"{"results":[]}"#)?
+    } else if path == "/musicbrainz" {
+        respond_json(connection, r#"{"recordings":[]}"#)?
+    } else if path.starts_with("/covers/") {
+        respond_json(connection, r#"{"images":[]}"#)?
+    } else if path == "/cover.png" {
+        let cover = fixture_cover()
+        respond(connection, 200, "image/png", cover[..])?
+    } else {
+        respond(connection, 404, "text/plain", [])?
+    }
+}
+
+/// Answers one connection at a time until `finished` is set.
+priv fn serve(listener: std.os.Fd, fixture: Fixture, cover_url: str, finished: std.tasks.CancelSource)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    while !finished.is_cancelled() {
+        try {
+            let connection = std.sys.Net.accept_nonblocking(listener)?
+            defer std.sys.Net.close_quiet(move connection)
+            std.sys.Net.set_nonblocking(connection, false)?
+            answer(connection, fixture, cover_url)?
+        } catch {
+            // Nothing is waiting, or a client went away; either way the next one is served.
+            std.sys.IoError { .. } => std.time.sleep(std.time.millis(5)),
+        }
+    }
+}
+
+priv fn listen_loopback() -> (std.os.Fd, str) needs { std.sys.Net } fails { RunError } {
+    try {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+        errdefer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let port = std.sys.Net.local_port(listener)?
+        (move listener, "http://127.0.0.1:$port")
+    } catch {
+        std.sys.IoError { kind, .. } => fail RunError { message: os_error(kind) },
+    }
+}

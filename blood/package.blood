@@ -9,12 +9,12 @@ Package {
         Dep { name: "regex", source: .Blood },
         Dep {
             name: "audio_metadata"
-            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "1251da6054b44badcc97b895b6c1880473db59b5" }
+            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "ddd77497437b959d116330015ddb2a837cf31e6b" }
             caps: [.Process, .Fs, .Env, .Clock, .Random]
         },
         Dep {
             name: "cli_command_kit"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "dad63cec99dd49491fa92b014cbf9607d7651529" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "0250daf69c4ffedae8565279fc310c6e792fea1f" }
             caps: [.Env, .Fs, .Process, .Stdio]
         },
         Dep {
@@ -25,8 +25,9 @@ Package {
         },
         Dep {
             name: "cli_deps"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "6270b8e7bbba5d5b724229c36829f9bff1c90d17" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "bc7df5977654bb3ec6dd626240238d46892386ad" }
             caps: [.Env, .Fs, .Process]
+            allow_ffi: true
         },
     ]
     grants: [

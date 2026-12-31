@@ -122,7 +122,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer) as server:
                 report = json.loads(update.stdout)
                 assert [d["satisfied"] for d in report["dependencies"]] == [True, True], report
                 assert report["changed"] == ["ffmpeg", "ffprobe"], report
-                expected = ["upgrade", "ffmpeg"] if sys.platform == "darwin" else ["install", "--only-upgrade", "-y", "ffmpeg"]
+                expected = ["install", "ffmpeg"] if sys.platform == "darwin" else ["install", "-y", "ffmpeg"]
                 assert args_log.read_text().splitlines() == expected * 2  # once for each tool of the formula
 
             info = read_report("track", "inspect", "-",
