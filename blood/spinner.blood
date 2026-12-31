@@ -1,0 +1,20 @@
+namespace tag_track_cli
+
+/// Animate `message` on stderr until `finished` is cancelled, then erase the line.
+priv fn spin(message: str, finished: std.tasks.CancelSource) needs { std.sys.Clock, std.sys.Stdio } {
+    // The Rust CLI's default tick characters, without the last one that marks a finished bar.
+    let frames = ["⠁", "⠂", "⠄", "⡀", "⢀", "⠠", "⠐", "⠈"]
+    loop (tick: u64 = 0) {
+        if finished.is_cancelled() { break }
+        draw_spinner("\r\x1b[2K${frames[tick % 8]} $message")
+        std.sys.Clock.sleep(std.time.millis(100))
+        continue(tick + 1)
+    }
+    draw_spinner("\r\x1b[2K")
+}
+
+priv fn draw_spinner(text: str) needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str(text)
+    // A spinner that cannot be drawn is not worth failing the run for.
+    let _written = try std.sys.Stdio.write_err_bytes(bytes[..])
+}

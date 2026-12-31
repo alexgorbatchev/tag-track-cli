@@ -293,45 +293,55 @@ priv fn process_files(args: Args, format: Format, mode: cli_command_kit.Mode, pa
     let report = Report { format }
     let fatal_message = ""
     let status = 0u8
-    for index in 0u64..paths.len() {
-        let path = paths[index]
-        progress.step = index + 1
-        if verbose { std.sys.Stdio.eprintln("Processing: ${cli_command_kit.display_message(path)}") }
-        let problem = ""
-        let cancelled = false
-        let warning = ""
-        try {
-            let result = process(path, providers, opts, mut progress, cancel, mut warning)?
-            if diagnostics && !warning.is_empty() { std.sys.Stdio.eprintln("WARN: ${cli_command_kit.display_message(warning)}") }
-            if verbose && result.metadata is .Some(found) {
-                std.sys.Stdio.eprintln("Metadata source: ${cli_command_kit.display_message(found.source)}")
+    let animate = format == .Human && mode == .Human && diagnostics && !verbose && std.sys.Stdio.is_tty(2)
+    let message = if opts.action == .Update { "Identifying and tagging audio" } else { "Tagging audio" }
+    let finished = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move finished)
+    scope {
+        let ticker = fork { if animate { spin(message, finished) } }
+        // Joined on every exit, after the ticker has been told to stop.
+        defer std.tasks.Task.join_ok(move ticker)
+        defer finished.cancel()
+        for index in 0u64..paths.len() {
+            let path = paths[index]
+            progress.step = index + 1
+            if verbose { std.sys.Stdio.eprintln("Processing: ${cli_command_kit.display_message(path)}") }
+            let problem = ""
+            let cancelled = false
+            let warning = ""
+            try {
+                let result = process(path, providers, opts, mut progress, cancel, mut warning)?
+                if diagnostics && !warning.is_empty() { std.sys.Stdio.eprintln("WARN: ${cli_command_kit.display_message(warning)}") }
+                if verbose && result.metadata is .Some(found) {
+                    std.sys.Stdio.eprintln("Metadata source: ${cli_command_kit.display_message(found.source)}")
+                }
+                report_result(mut report, move result, opts)?
+            } catch {
+                audio_metadata.Error.Cancelled => cancelled = true,
+                audio_metadata.Error.Collision { path: target } => problem = collision(target),
+                audio_metadata.Error.Invalid { message } | audio_metadata.Error.Tool { message } |
+                    audio_metadata.Error.Provider { message } | RunError { message } => problem = move message,
+                audio_metadata.Error.NoMatch => problem = "no metadata found",
+                std.sys.IoError { kind, .. } => problem = os_error(kind),
+                regex.Refused { why, .. } => problem = "could not parse the track name or comment: $why",
             }
-            report_result(mut report, move result, opts)?
-        } catch {
-            audio_metadata.Error.Cancelled => cancelled = true,
-            audio_metadata.Error.Collision { path: target } => problem = collision(target),
-            audio_metadata.Error.Invalid { message } | audio_metadata.Error.Tool { message } |
-                audio_metadata.Error.Provider { message } | RunError { message } => problem = move message,
-            audio_metadata.Error.NoMatch => problem = "no metadata found",
-            std.sys.IoError { kind, .. } => problem = os_error(kind),
-            regex.Refused { why, .. } => problem = "could not parse the track name or comment: $why",
-        }
-        if cancelled || cancel.is_cancelled() && !problem.is_empty() {
-            cancelled = true
-            problem = "cancelled"
-        }
-        if problem.is_empty() { continue }
-        report_failure(mut report, path, verb, problem)?
-        // A cancelled run still tells its progress consumer how it ended.
-        let sent = try {
-            emit(mut progress, Event { kind: "error", phase: unfinished_phase(progress), error: problem.clone() })?
-            true
-        } catch { RunError { message } => { if !cancelled { problem = move message }; false } }
-        if cancelled || !sent {
-            for rest in index + 1..paths.len() { report_failure(mut report, paths[rest], verb, problem)? }
-            fatal_message = move problem
-            status = if cancelled { 130 } else { 1 }
-            break
+            if cancelled || cancel.is_cancelled() && !problem.is_empty() {
+                cancelled = true
+                problem = "cancelled"
+            }
+            if problem.is_empty() { continue }
+            report_failure(mut report, path, verb, problem)?
+            // A cancelled run still tells its progress consumer how it ended.
+            let sent = try {
+                emit(mut progress, Event { kind: "error", phase: unfinished_phase(progress), error: problem.clone() })?
+                true
+            } catch { RunError { message } => { if !cancelled { problem = move message }; false } }
+            if cancelled || !sent {
+                for rest in index + 1..paths.len() { report_failure(mut report, paths[rest], verb, problem)? }
+                fatal_message = move problem
+                status = if cancelled { 130 } else { 1 }
+                break
+            }
         }
     }
     let errors = report_finish(move report)?
