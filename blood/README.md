@@ -1,6 +1,6 @@
 # tag-track in Blood
 
-The Blood CLI inspects audio, edits tags, identifies tracks with Shazam or a text lookup, and embeds artwork without transcoding the audio. It uses Blood 0.0.26 and pins its library dependencies in the checked-in lockfile. Commands, flags, help, output, exit codes and progress events follow the Rust `tag-track`.
+The Blood CLI inspects audio, edits tags, identifies tracks with Shazam or a text lookup, and embeds artwork without transcoding the audio. It uses Blood 0.0.28 and pins its library dependencies in the checked-in lockfile. Commands, flags, help, output, exit codes and progress events follow the Rust `tag-track`.
 
 ```sh
 just blood check
