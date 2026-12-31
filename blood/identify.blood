@@ -1,9 +1,51 @@
 namespace tag_track_cli
 
-@derive(std.Json)
 priv struct Identity {
     metadata: audio_metadata.Metadata
     lookup: str
+}
+
+/// An identity as the Rust CLI caches it: the metadata fields beside the lookup.
+@derive(std.Json)
+priv struct CachedIdentity {
+    title: str
+    artist: str
+    album: str
+    genre: str
+    release_date: str
+    cover_url: str
+    provider: str
+    audio_source_url: str
+    fetched_at: str
+    lookup: str
+}
+
+priv fn cached_identity(cache: audio_metadata.Cache, key: str) -> Option<Identity>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(raw) = cache.get_json("metadata", key) else { return .None }
+    let cached: Option<CachedIdentity> = try std.json.decode(raw)
+    let .Some(hit) = move cached else { return .None }
+    if !["audio", "text", "no_match", "failed"].to_vec().contains(hit.lookup) { return .None }
+    let provider = hit.provider.clone()
+    if !provider.ends_with(" [cached]") { provider.push(" [cached]") }
+    .Some(Identity {
+        metadata: audio_metadata.Metadata {
+            title: hit.title.clone(), artist: hit.artist.clone(), album: hit.album.clone(), genre: hit.genre.clone(),
+            release_date: hit.release_date.clone(), cover_url: hit.cover_url.clone(), provider: move provider,
+            audio_source_url: hit.audio_source_url.clone(), fetched_at: hit.fetched_at.clone(),
+        },
+        lookup: hit.lookup.clone(),
+    })
+}
+
+priv fn cache_record(identity: Identity) -> str {
+    let found = identity.metadata
+    std.json.encode(CachedIdentity {
+        title: found.title.clone(), artist: found.artist.clone(), album: found.album.clone(), genre: found.genre.clone(),
+        release_date: found.release_date.clone(), cover_url: found.cover_url.clone(), provider: found.provider.clone(),
+        audio_source_url: found.audio_source_url.clone(), fetched_at: found.fetched_at.clone(),
+        lookup: identity.lookup.clone(),
+    })
 }
 
 priv fn search_name(raw: str) -> str fails { regex.Refused } {
@@ -80,21 +122,11 @@ priv fn identify(resolver: audio_metadata.Resolver, path: str, settings: Setting
     let title = nonempty(settings.title, split.after)
     let cache = resolver.cache.clone()
     let key = if cache.root.is_empty() { "" } else {
-        let components: Vec<str> = [audio_metadata.file_key(path)?, query.clone(), artist.clone(), title.clone()]
-        std.json.encode(components)
+        "${audio_metadata.file_key(path)?}:$query:$artist:$title"
     }
-    if !settings.refresh && !key.is_empty() {
-        if cache.get_json("tag-track", key) is .Some(raw) {
-            let cached: Option<Identity> = try { .Some(std.json.decode(raw)?) } catch { std.json.Bad { .. } => .None }
-            if cached is .Some(hit) {
-                let result = hit.clone()
-                result.metadata.provider.push(" [cached]")
-                return move result
-            }
-        }
-    }
+    // A refreshing run reads its own staging directory, so only what it stored itself.
+    if !key.is_empty() && cached_identity(cache, key) is .Some(hit) { return move hit }
     let active = resolver.clone()
-    if settings.refresh { active.cache = audio_metadata.Cache {} }
     let recognized = active.identify(path, audio_metadata.CancellationToken {},
         |hit| !hit.title.is_empty() && !hit.artist.is_empty(), .Some(cancel))?
     let result = if recognized.metadata is .Some(hit) {
@@ -124,6 +156,7 @@ priv fn identify(resolver: audio_metadata.Resolver, path: str, settings: Setting
         }
     }
     if cancel.is_cancelled() { fail audio_metadata.Error.Cancelled }
-    if !key.is_empty() { let _ = cache.put_json("tag-track", key, std.json.encode(result), 7)? }
+    // Losing a cache entry only costs another lookup.
+    if !key.is_empty() { let _ = cache.put_json("metadata", key, cache_record(result), 7)? }
     move result
 }

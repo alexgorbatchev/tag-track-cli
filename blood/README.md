@@ -24,7 +24,9 @@ The smoke test uses Python 3, FFmpeg, and a loopback HTTP fixture. It verifies g
 ## Differences from the Rust CLI
 
 - Tag values written to a file match the Rust CLI. The order of tag frames and blocks, padding sizes, and the bytes of re-encoded JPEG covers can differ.
-- Compressed or encrypted ID3 frames are dropped when a file is rewritten.
+- Compressed, encrypted and grouped ID3 frames keep their stored bytes when a
+  file is rewritten as ID3v2.3, where the Rust CLI corrupts some of them or
+  refuses to write the file.
 - A damaged file can be reported with different wording.
 - Control characters in printed tag values are replaced with spaces, so a file cannot send escape sequences to the terminal.
 - Redirects from HTTPS to HTTP are refused.

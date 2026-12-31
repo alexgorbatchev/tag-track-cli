@@ -1,0 +1,52 @@
+namespace tag_track_cli
+
+/// The cache one run uses. A refreshing run reads only what it stored itself and
+/// replaces the shared entries when it ends.
+priv struct RunCache {
+    shared: str
+    staging: str = ""
+}
+
+priv fn open_run_cache(root: str, refresh: bool, disabled: bool) -> RunCache
+    needs { std.sys.Fs, std.sys.Random } {
+    if disabled { return RunCache { shared: "" } }
+    let made: Option<()> = try std.sys.Fs.make_dir_all(root)
+    if made.is_none() { return RunCache { shared: "" } }
+    if !refresh { return RunCache { shared: root.clone() } }
+    // Without staging, a refresh may still not read existing entries.
+    let generated: Option<std.Uuid> = try std.Uuid.v4()
+    let .Some(id) = move generated else { return RunCache { shared: "" } }
+    let staging = std.path.join(root, ".refresh-${id.text()}")
+    let staged: Option<()> = try std.sys.Fs.create_dir_mode(staging, 0o700)
+    if staged.is_none() { return RunCache { shared: "" } }
+    RunCache { shared: root.clone(), staging: move staging }
+}
+
+priv fn run_cache_root(cache: RunCache) -> str {
+    if cache.staging.is_empty() { cache.shared.clone() } else { cache.staging.clone() }
+}
+
+/// Moves every file below the staging directory to the same place in the shared one.
+priv fn replace_entries(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(from)? {
+        let source = std.path.join(from, entry.name)
+        let target = std.path.join(to, entry.name)
+        if entry.kind == .Dir {
+            std.sys.Fs.make_dir_all(target)?
+            replace_entries(source, target)?
+        } else {
+            std.sys.Fs.rename(source, target)?
+        }
+    }
+}
+
+priv fn publish_run_cache(cache: RunCache) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if cache.staging.is_empty() { return }
+    // The staging directory goes even when publishing fails part way.
+    defer remove_staging(cache.staging)
+    replace_entries(cache.staging, cache.shared)?
+}
+
+priv fn remove_staging(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(path)?; true } catch { std.sys.IoError { .. } => false }
+}

@@ -475,7 +475,8 @@ priv fn run_files(args: Args, argv: Vec<str>, help: str, mode: cli_command_kit.M
     if inspect { return inspect_files(format, paths, tools, opts, cancel)? }
     let cache = try { cache_root()? } catch { RunError { message } => return fail_all(format, paths, message, 1)? }
     // Fixture runs keep their state apart and never read or write the cache.
-    let providers = resolver(tools, if opts.no_cache || fixture.is_some() { "" } else { cache.clone() })
+    let run_cache = open_run_cache(cache, opts.refresh, opts.no_cache || fixture.is_some())
+    let providers = resolver(tools, run_cache_root(run_cache))
     let progress = try { open_progress(args, target, paths.len(), cancel)? } catch {
         Cancelled {} => return fail_all(format, paths, "cancelled", 130)?,
         RunError { message } => return fail_all(format, paths, message, 1)?,
@@ -504,6 +505,10 @@ priv fn run_files(args: Args, argv: Vec<str>, help: str, mode: cli_command_kit.M
         }
     } else {
         try process_files(args, shown, mode, paths, providers, opts, mut progress, cancel)
+    }
+    // Results of a failed batch are as fresh as those of a successful one.
+    try { publish_run_cache(run_cache)? } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("WARN: updating the cache: ${kind.message()}"),
     }
     let status = close_progress(move progress, if outcome is .Ok(code) { code } else { 1u8 })
     let _ = outcome?

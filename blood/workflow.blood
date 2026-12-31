@@ -106,12 +106,11 @@ priv fn edits(metadata: audio_metadata.Metadata, settings: Settings, previous: s
     }
 }
 
-priv fn artwork_bytes(resolver: audio_metadata.Resolver, location: str, cancel: std.tasks.CancelSource,
-    refresh: bool) -> Vec<u8>
+priv fn artwork_bytes(resolver: audio_metadata.Resolver, location: str, cancel: std.tasks.CancelSource) -> Vec<u8>
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock }
     fails { audio_metadata.Error, RunError } {
     if location.starts_with("https://") || location.starts_with("http://") {
-        return resolver.artwork(location, audio_metadata.CancellationToken {}, refresh, .Some(cancel))?
+        return resolver.artwork(location, audio_metadata.CancellationToken {}, false, .Some(cancel))?
     }
     let maximum = 20 * 1024 * 1024u64
     let bytes = std.bytes.Bytes.new()
@@ -236,7 +235,7 @@ priv fn process(source: str, resolver: audio_metadata.Resolver, settings: Settin
         if !metadata.cover_url.is_empty() {
             let problem = ""
             try {
-                let loaded = artwork_bytes(resolver, metadata.cover_url, cancel, settings.refresh)?
+                let loaded = artwork_bytes(resolver, metadata.cover_url, cancel)?
                 cover = .Some(encoded_cover(resolver.tools, move loaded, settings.prepared_artwork, cancel)?)
             } catch {
                 audio_metadata.Error.Cancelled => fail audio_metadata.Error.Cancelled,
