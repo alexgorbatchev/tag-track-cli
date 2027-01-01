@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Self-update, evaluation fixtures, the install prompt and dependency commands.
 
-Run for the Blood build and, when named, compared with the released one. Updates
-use a loopback release stub on throwaway copies, providers are the built-in
+    release-and-fixture.py <binary>
+
+Updates use a loopback release stub on throwaway copies, providers are the built-in
 fixtures, and package managers are scripts that only record their arguments.
 """
 import contextlib
@@ -81,11 +82,11 @@ def upgrade(binary, root, base, flags, variables=None):
     return result.returncode, result.stdout, result.stderr, state
 
 
-def check_updates(root, binaries):
+def check_updates(root, binary):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Releases)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
-    version = subprocess.run([binaries[0], "--version"], capture_output=True, text=True, check=True).stdout.strip()
+    version = subprocess.run([binary, "--version"], capture_output=True, text=True, check=True).stdout.strip()
     cases = [("newer", f"v{NEW_VERSION}", "", base, None, "replaced"),
              ("current", f"v{version}", "", base, None, "kept"),
              ("no release", f"v{NEW_VERSION}", "latest", base, None, "kept"),
@@ -96,14 +97,10 @@ def check_updates(root, binaries):
     try:
         for name, tag, missing, source, variables, expected in cases:
             for flags in (["self", "upgrade"], ["self", "upgrade", "--json"]):
-                seen = []
-                for binary in binaries:
-                    Releases.tag, Releases.missing, Releases.requests = tag, missing, []
-                    code, out, err, state = upgrade(binary, root, source, flags, variables)
-                    assert state == expected, (name, binary, code, out, err)
-                    seen.append((code, out, err, Releases.requests))
-                assert seen[0] == seen[-1], (name, flags, seen)
-                assert (seen[0][0] == 0) == (name in ("newer", "current")), (name, seen[0])
+                Releases.tag, Releases.missing, Releases.requests = tag, missing, []
+                code, out, err, state = upgrade(binary, root, source, flags, variables)
+                assert state == expected, (name, code, out, err)
+                assert (code == 0) == (name in ("newer", "current")), (name, code)
     finally:
         server.shutdown()
         server.server_close()
@@ -163,7 +160,7 @@ def normalized(text, home):
     return re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+Z|\d{4}-\d\d-\d\d(?= *$)", "NOW", text, flags=re.M)
 
 
-def check_fixtures(root, binaries):
+def check_fixtures(root, binary):
     source = root / "source.mp3"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=417:duration=1", source], check=True)
     cases = [(scenario, ["track", "update", *flags])
@@ -171,25 +168,21 @@ def check_fixtures(root, binaries):
              for flags in (["--json"], ["--dry-run"])]
     cases += [("match", ["track", "update", "--artwork", "https://example.invalid/cover.png"])]
     for scenario, flags in cases:
-        seen = []
-        for binary in binaries:
-            home = Path(tempfile.mkdtemp(dir=root))
-            (home / "state").mkdir()
-            track = home / "Artist - Song.mp3"
-            shutil.copy(source, track)
-            env = clean_env(home, TAG_TRACK_FIXTURE=scenario, TAG_TRACK_FIXTURE_STATE=str(home / "state"))
-            result = subprocess.run([binary, *flags, track], env=env, capture_output=True, text=True, timeout=60)
-            names = sorted(path.name for path in home.iterdir() if path.suffix == ".mp3")
-            seen.append((result.returncode, normalized(result.stdout, home), normalized(result.stderr, home), names))
-        assert seen[0] == seen[-1], (scenario, flags, seen)
-        code, out, _, names = seen[0]
+        home = Path(tempfile.mkdtemp(dir=root))
+        (home / "state").mkdir()
+        track = home / "Artist - Song.mp3"
+        shutil.copy(source, track)
+        env = clean_env(home, TAG_TRACK_FIXTURE=scenario, TAG_TRACK_FIXTURE_STATE=str(home / "state"))
+        result = subprocess.run([binary, *flags, track], env=env, capture_output=True, text=True, timeout=60)
+        names = sorted(path.name for path in home.iterdir() if path.suffix == ".mp3")
+        code, out, err = result.returncode, normalized(result.stdout, home), normalized(result.stderr, home)
         if "--artwork" in flags:
-            assert code == 1 and "fixture mode accepts" in seen[0][2], seen[0]
+            assert code == 1 and "fixture mode accepts" in err, (scenario, code, err)
         elif scenario in ("match", "delayed", "transient-error-then-success"):
-            assert code == 0 and "Fixture Track" in out, (scenario, seen[0])
+            assert code == 0 and "Fixture Track" in out, (scenario, code, out)
             assert ("Fixture Artist - Fixture Track.mp3" in names) == ("--dry-run" not in flags), (scenario, names)
         else:
-            assert "Fixture Track" not in out, (scenario, seen[0])
+            assert "Fixture Track" not in out, (scenario, out)
     return len(cases)
 
 
@@ -204,49 +197,45 @@ def tools(root, name, versions):
     return directory
 
 
-def check_dependencies(root, binaries):
+def check_dependencies(root, binary):
     install = "install ffmpeg" if sys.platform == "darwin" else "install -y ffmpeg"
     for action in ("update", "install"):
         for flags in ([], ["--json"], ["ffmpeg"]):
-            seen = []
-            for index, binary in enumerate(binaries):
-                directory = tools(root, f"deps-{action}-{len(flags)}-{''.join(flags)}-{index}",
-                                  {"ffmpeg": "7.1", "ffprobe": "7.1"})
-                home = Path(tempfile.mkdtemp(dir=root))
-                env = clean_env(home, PATH=f"{directory}:/usr/bin:/bin")
-                result = subprocess.run([binary, "dependencies", action, *flags], env=env,
-                                        capture_output=True, text=True, timeout=60)
-                calls = directory / "calls"
-                text = result.stdout.replace(str(directory.resolve()), "T").replace(str(directory), "T")
-                seen.append((result.returncode, text, result.stderr, calls.read_text() if calls.exists() else ""))
-            assert seen[0] == seen[-1], (action, flags, seen)
+            directory = tools(root, f"deps-{action}-{len(flags)}-{''.join(flags)}",
+                              {"ffmpeg": "7.1", "ffprobe": "7.1"})
+            home = Path(tempfile.mkdtemp(dir=root))
+            env = clean_env(home, PATH=f"{directory}:/usr/bin:/bin")
+            result = subprocess.run([binary, "dependencies", action, *flags], env=env,
+                                    capture_output=True, text=True, timeout=60)
+            calls = directory / "calls"
+            text = result.stdout.replace(str(directory.resolve()), "T").replace(str(directory), "T")
+            assert result.returncode == 0, (action, flags, result.stdout, result.stderr)
             if action == "update":
-                assert set(seen[0][3].splitlines()) == {install}, (flags, seen[0])
+                assert set(calls.read_text().splitlines() if calls.exists() else []) == {install}, (flags, text)
     return 6
 
 
-def check_prompt(root, binaries):
-    for index, binary in enumerate(binaries):
-        for keys, accepted in (([b"n"], False), ([b"\r"], True), ([b"y"], True)):
-            directory = tools(root, f"prompt-{index}-{keys[0].hex()}", {"ffmpeg": "3.0", "ffprobe": "3.0"})
-            home = Path(tempfile.mkdtemp(dir=root))
-            track = home / "a.mp3"
-            track.write_bytes(b"x")
-            env = clean_env(home, PATH=f"{directory}:/usr/bin:/bin", TERM="xterm")
-            code, text = terminal([binary, "track", "inspect", track], env, home, keys,
-                                  b"Install them?")
-            assert code == 1 and "[Y/n]" in text, (binary, keys, code, text)
-            assert (directory / "calls").exists() == accepted, (binary, keys, text)
-    return len(binaries) * 3
+def check_prompt(root, binary):
+    for keys, accepted in (([b"n"], False), ([b"\r"], True), ([b"y"], True)):
+        directory = tools(root, f"prompt-{keys[0].hex()}", {"ffmpeg": "3.0", "ffprobe": "3.0"})
+        home = Path(tempfile.mkdtemp(dir=root))
+        track = home / "a.mp3"
+        track.write_bytes(b"x")
+        env = clean_env(home, PATH=f"{directory}:/usr/bin:/bin", TERM="xterm")
+        code, text = terminal([binary, "track", "inspect", track], env, home, keys,
+                              b"Install them?")
+        assert code == 1 and "[Y/n]" in text, (keys, code, text)
+        assert (directory / "calls").exists() == accepted, (keys, text)
+    return 3
 
 
 def main():
-    binaries = [Path(path).resolve() for path in sys.argv[1:]]
-    with tempfile.TemporaryDirectory(prefix="tag-track-parity-") as temporary:
+    binary = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory(prefix="tag-track-release-") as temporary:
         root = Path(temporary)
-        cases = (check_updates(root, binaries) + check_fixtures(root, binaries)
-                 + check_dependencies(root, binaries) + check_prompt(root, binaries))
-    print(f"release, fixture, dependency and prompt: {cases} cases, {len(binaries)} binaries")
+        cases = (check_updates(root, binary) + check_fixtures(root, binary)
+                 + check_dependencies(root, binary) + check_prompt(root, binary))
+    print(f"release, fixture, dependency and prompt: {cases} cases")
 
 
 if __name__ == "__main__":

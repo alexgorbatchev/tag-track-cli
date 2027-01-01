@@ -20,12 +20,12 @@
 - Output is named `<Artist> - <Title>.<ext>` in the source directory, with video IDs and unsafe characters removed. When that name is the source, it is replaced atomically; a different existing file is never overwritten. Use a separate `--out-dir` to retain the original. `--in-place` removes a renamed source after its output is committed.
 - `--no-lookup` skips identification and the network: only the tags given as flags are written, an empty value clears a tag, and the file name stays.
 - An omitted `--comment` keeps your text and refreshes the generated provenance after it. `--comment` replaces the whole comment, and `--comment ""` clears it.
-- Metadata and artwork cache under `$XDG_CACHE_HOME/tag-track` or the platform cache directory. `--refresh` looks everything up again and replaces the cached entries; `--no-cache` neither reads nor writes. Dry runs identify tracks but skip image reads and audio writes.
+- Metadata and artwork cache under `$XDG_CACHE_HOME/tag-track` or the platform cache directory (`~/Library/Caches/tag-track` on macOS, `~/.cache/tag-track` on Linux). `--refresh` looks everything up again and replaces the cached entries; `--no-cache` neither reads nor writes. Dry runs identify tracks but skip image reads and audio writes.
 - Human output prints `DONE:` paths, `AGENT=1` prints compact fields, and `--json` prints one object with a result per file. Optional NDJSON progress supports sockets, inherited descriptors, stdout and stderr. A failed batch exits nonzero and retains earlier successful outputs; cancellation exits 130.
 
 # Installation
 
-Download the archive for your platform from [GitHub Releases](https://github.com/alexgorbatchev/tag-track-cli/releases) and put the `tag-track` executable on `PATH`. Releases cover Linux, macOS and Windows on amd64 and arm64. Contributor build instructions are in [AGENTS.md](AGENTS.md).
+Download the archive for your platform from [GitHub Releases](https://github.com/alexgorbatchev/tag-track-cli/releases) and put the `tag-track` executable on `PATH`. Releases cover macOS on arm64 (Apple Silicon) and Linux on x86_64. Contributor build instructions are in [AGENTS.md](AGENTS.md).
 
 # Setup
 
@@ -101,10 +101,6 @@ Supply one path per stdin line, or pipe `DONE: <path>` / `output: <path>` result
 `TAG_TRACK_PROGRESS_TARGET` supplies a default NDJSON destination. Designated inherited descriptors must have exclusive writers while in use. Event output to stdout suppresses text results; a `--json` result still follows the events. JSON and events carry real paths, and text folds the home directory to `~`. See the [usage skill](skills/tag-track/SKILL.md) for complete event, environment and error contracts.
 
 `self upgrade` installs the latest GitHub release. Another channel requires all of `TAG_TRACK_RUST_RELEASE_BASE_URL`, `TAG_TRACK_RUST_RELEASE_OWNER` and `TAG_TRACK_RUST_RELEASE_REPO`; HTTPS is required except for loopback HTTP testing.
-
-# Go Implementation
-
-Versions up to 1.2.0 were written in Go. The last Go revision is on the `go-legacy` branch.
 
 # License
 

@@ -1,44 +1,42 @@
 set positional-arguments
+set shell := ["sh", "-eu", "-c"]
 
 default:
     @just --list
 
-# Prepare development dependencies
+# Prepare development dependencies (fetch locked Blood dependencies)
 setup:
-    rustup component add clippy rustfmt llvm-tools-preview
-    command -v cargo-llvm-cov >/dev/null || cargo install --locked cargo-llvm-cov
-    cargo fetch --locked
+    blood --frozen pkg fetch
+
+# Build the CLI into bin/tag-track
+build:
+    mkdir -p bin
+    blood --frozen build -o bin/tag-track
 
 # Run the CLI
-run *args:
-    cargo run --bin tag-track -- "$@"
+run *args: build
+    ./bin/tag-track {{ args }}
 
-# Run the CLI in agent mode
-run-ai *args:
-    AGENT=1 cargo run --bin tag-track -- "$@"
+# Typecheck the package
+typecheck:
+    blood --frozen check
 
-# Run the tests
-test:
-    mkdir -p .tmp
-    cargo test --all-targets
-
-fmt:
-    cargo fmt --package tag-track-cli
-
+# Lint the package
 lint:
-    cargo fmt --package tag-track-cli -- --check
-    cargo clippy --all-targets -- -D warnings
+    blood --frozen lint
 
-coverage:
-    mkdir -p .tmp
-    cargo llvm-cov --all-targets --fail-under-lines 90
+# Run the unit tests
+test:
+    blood --frozen test --engine native --guard
 
-check: lint test coverage
+# Run smoke tests against a built binary
+smoke: build
+    tests/cli-smoke.sh ./bin/tag-track
+    python3 tests/release-and-fixture.py ./bin/tag-track
+    python3 tests/spinner.py ./bin/tag-track
+    python3 tests/shared-cache.py ./bin/tag-track
 
-build:
-    cargo build --release --bin tag-track
-    mkdir -p bin
-    cp target/release/tag-track bin/tag-track
+check: typecheck lint test smoke
 
 # Remove ignored, reinstallable outputs and expired scratch files
 clean:
@@ -59,7 +57,3 @@ clean:
         find .tmp -xdev -mindepth 1 -maxdepth 1 -type f -mtime +0 -ctime +0 \
             -exec git --literal-pathspecs clean -fX -- {} +
     fi
-
-# Build or check the Blood port on this branch.
-blood *args:
-    just --justfile blood/justfile {{ args }}

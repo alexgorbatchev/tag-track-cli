@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check the terminal spinner against the Rust binary.
+"""Check the terminal spinner.
 
-usage: spinner.py <blood-binary> [rust-binary]
+usage: spinner.py <binary>
 
 Stderr is a pseudo-terminal and recognition uses the built-in delayed fixture, so
 several frames are drawn. The fixture answers recognition, so nothing reaches a provider.
@@ -9,15 +9,14 @@ several frames are drawn. The fixture answers recognition, so nothing reaches a 
 import os, pty, re, select, subprocess, sys, tempfile, time
 from pathlib import Path
 
-binaries = [os.path.abspath(p) for p in sys.argv[1:3]]
-wrap = []
+binary = os.path.abspath(sys.argv[1])
 UPDATE = ["track", "update", "tone.flac", "-o", "out"]
 CASES = {"update": (UPDATE, "Identifying and tagging audio"),
          "edit": (["tone.flac", "--no-lookup", "--title", "T", "-o", "out"], None),
          "json": (["--json", *UPDATE], None), "verbose": (["--verbose", *UPDATE], None)}
 
 
-def stderr_of(binary, argv):
+def stderr_of(argv):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
         subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -25,7 +24,7 @@ def stderr_of(binary, argv):
         env = {"PATH": os.environ["PATH"], "HOME": str(root), "TERM": "xterm", "TAG_TRACK_FIXTURE": "delayed",
                "TAG_TRACK_FIXTURE_STATE": str(root)}
         primary, secondary = pty.openpty()
-        process = subprocess.Popen([*wrap, binary, *argv], cwd=root, env=env, stdin=subprocess.DEVNULL,
+        process = subprocess.Popen([binary, *argv], cwd=root, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=secondary)
         os.close(secondary)
         data, deadline = b"", time.monotonic() + 60
@@ -49,13 +48,12 @@ def stderr_of(binary, argv):
 
 
 for name, (argv, message) in CASES.items():
-    for binary in binaries:
-        text = stderr_of(binary, argv)
-        frames = set(re.findall(r"([\u2800-\u28ff]) (?:Identifying and tagging|Tagging) audio", text))
-        if message is None:
-            # A local edit can finish before a second frame, so only the absent cases are strict.
-            assert name == "edit" or not frames, (binary, name, text)
-            continue
-        assert len(frames) >= 3 and message in text, (binary, name, text)
-        assert re.search(r"\x1b\[2K[\r\n]*$", text), (binary, name, text[-80:])
-print(f"spinner: {len(CASES)} cases, {len(binaries)} binaries")
+    text = stderr_of(argv)
+    frames = set(re.findall(r"([\u2800-\u28ff]) (?:Identifying and tagging|Tagging) audio", text))
+    if message is None:
+        # A local edit can finish before a second frame, so only the absent cases are strict.
+        assert name == "edit" or not frames, (name, text)
+        continue
+    assert len(frames) >= 3 and message in text, (name, text)
+    assert re.search(r"\x1b\[2K[\r\n]*$", text), (name, text[-80:])
+print(f"spinner: {len(CASES)} cases")

@@ -17,32 +17,57 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            host: linux-x86_64
+          - runner: macos-15
+            host: macos-arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt, llvm-tools-preview
-
-      - uses: Swatinem/rust-cache@v2
+      - name: Install Blood 0.0.28
+        env:
+          HOST: ${{ matrix.host }}
+        run: |
+          ver=0.0.28
+          archive="blood-$ver-$HOST.tar.gz"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v$ver/$archive" -o "$tmp/$archive"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v$ver/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+          (cd "$tmp" && grep "  $archive\$" SHA256SUMS.txt > archive.sha256 && if command -v sha256sum >/dev/null; then sha256sum -c archive.sha256; else shasum -a 256 -c archive.sha256; fi)
+          mkdir -p "$tmp/install"
+          tar -xzf "$tmp/$archive" -C "$tmp/install"
+          test -x "$tmp/install/blood"
+          test -s "$tmp/install/std-store/sysroot.k2"
+          install -d "$HOME/.local/blood"
+          cp -R "$tmp/install/." "$HOME/.local/blood/"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
 
       - uses: extractions/setup-just@v4
 
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-llvm-cov
+      - name: Install clang (native test engine)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang
 
       - name: Restore prebuilt FFmpeg and ffprobe
         uses: AnimMouse/setup-ffmpeg@178e0b4a408f06ce40d896c3cd79f50fa6f8b0c3 # v1
         with:
           version: '9.1'
 
-      - name: Verify audio tools
+      - name: Verify tools
         run: |
+          blood --version
           ffmpeg -version
           ffprobe -version
+
+      - name: Setup
+        run: just setup
 
       - name: Check
         run: just check
