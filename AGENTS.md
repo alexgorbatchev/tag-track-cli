@@ -16,7 +16,7 @@ Native Blood CLI for audio identification, inspection and atomic tag/artwork edi
 - `just lint`: `blood --frozen lint` (kept at zero findings).
 - `just smoke`: build the binary and run the CLI smoke, self-update, fixture, spinner and shared-cache scripts.
 - `just check`: typecheck, lint, unit tests and smoke tests.
-- `just setup`: lock the pinned Blood dependencies (`blood pkg lock`).
+- `just setup`: fetch and verify the locked Blood dependencies (`blood pkg fetch`).
 - `just build`: executable at `bin/tag-track` (`blood --frozen build`).
 - `just clean`: remove ignored build output and expired scratch (Git-config `.cleanup`).
 

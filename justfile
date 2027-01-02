@@ -4,9 +4,9 @@ set shell := ["sh", "-eu", "-c"]
 default:
     @just --list
 
-# Prepare development dependencies (fetch locked Blood dependencies)
+# Prepare development dependencies (fetch and verify locked Blood dependencies)
 setup:
-    blood --frozen pkg fetch
+    blood pkg fetch
 
 # Build the CLI into bin/tag-track
 build:
