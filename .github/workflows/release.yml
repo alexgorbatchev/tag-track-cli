@@ -42,11 +42,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Blood 0.0.28
+      - name: Install Blood 0.0.30
         env:
           HOST: ${{ matrix.host }}
         run: |
-          ver=0.0.28
+          ver=0.0.30
           archive="blood-$ver-$HOST.tar.gz"
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT

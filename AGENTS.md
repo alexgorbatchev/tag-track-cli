@@ -6,7 +6,7 @@ status: current
 
 # tag-track
 
-Native Blood CLI for audio identification, inspection and atomic tag/artwork editing. Written in Blood (toolchain `0.0.28`, pinned in `package.blood`) with library dependencies locked in the checked-in `package.lock`.
+Native Blood CLI for audio identification, inspection and atomic tag/artwork editing. Written in Blood (toolchain `0.0.30`, pinned in `package.blood`) with library dependencies locked in the checked-in `package.lock`.
 
 ## Commands
 
@@ -20,7 +20,7 @@ Native Blood CLI for audio identification, inspection and atomic tag/artwork edi
 - `just build`: executable at `bin/tag-track` (`blood --frozen build`).
 - `just clean`: remove ignored build output and expired scratch (Git-config `.cleanup`).
 
-Use Blood 0.0.28 (Clang 16+ for the native test engine), Just, FFmpeg/FFprobe 4.4+ and Python 3 for smoke tests. `BLOOD_TOOLCHAIN` must not be set to `local`. Releases target macOS arm64 and Linux x86_64 only. CI runs `just check` on both platforms. External dependencies are git-revision-pinned Blood packages in `package.blood` and `package.lock`.
+Use Blood 0.0.30 (Clang 16+ for the native test engine), Just, FFmpeg/FFprobe 4.4+ and Python 3 for smoke tests. `BLOOD_TOOLCHAIN` must not be set to `local`. Releases target macOS arm64 and Linux x86_64 only. CI runs `just check` on both platforms. External dependencies are git-revision-pinned Blood packages in `package.blood` and `package.lock`.
 
 ## Contracts
 
